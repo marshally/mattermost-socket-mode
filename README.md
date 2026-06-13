@@ -1,0 +1,32 @@
+# Mattermost Socket Mode
+
+Mattermost Socket Mode is a planned MIT-licensed Mattermost plugin that lets self-hosted
+Mattermost deployments deliver selected local interaction requests to private external apps over
+Mattermost WebSocket events.
+
+The first version is intentionally narrow: **Action Socket Mode** for interactive message buttons
+and menus. It is designed so a Level 2 **HTTP Socket Mode** extension can add synchronous
+request/response bridging without replacing the protocol.
+
+## Status
+
+Specification only. No plugin implementation exists yet.
+
+## Design Goals
+
+- Keep private apps private: no public callback URL is required for supported Mattermost actions.
+- Stay generic: the plugin protocol is not tied to Fabro or any other single client.
+- Support self-hosted Mattermost first through manual plugin install from release artifacts.
+- Keep Level 2 HTTP Socket Mode additive by versioning envelopes from the start.
+
+## Initial Scope
+
+Level 1 Action Socket Mode:
+
+1. A Mattermost interactive message action points at the plugin route.
+2. The plugin verifies app registration, expiry, replay protection, and an HMAC signature.
+3. The plugin publishes a custom Mattermost WebSocket event to the registered target user.
+4. The external app handles the action asynchronously and may update Mattermost through the REST
+   API.
+
+See [docs/spec.md](docs/spec.md) for the full specification.
