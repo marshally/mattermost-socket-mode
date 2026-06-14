@@ -1,0 +1,393 @@
+# Mattermost Socket Mode — Level 1 Implementation Design
+
+**Date:** 2026-06-14
+**Status:** Approved
+**Scope:** Level 1 Action Socket Mode — Mattermost plugin that validates and forwards interactive action payloads to registered apps via Mattermost custom WebSocket events.
+
+---
+
+## 1. Overview
+
+This plugin enables self-hosted Mattermost deployments to forward interactive button/menu action payloads to external applications over Mattermost's existing WebSocket infrastructure, without requiring those apps to expose a public HTTP endpoint.
+
+The plugin accepts an HMAC-signed action envelope at a single HTTP endpoint, validates it, checks for replay, and publishes the payload to a target Mattermost user's WebSocket session. The receiving app listens on its own Mattermost WebSocket connection and processes the action.
+
+Level 2 (HTTP Socket Mode — proxying full HTTP request/response over a persistent connection) is reserved for a future additive release and does not affect this design.
+
+---
+
+## 2. Package Layout
+
+```
+server/
+  domain/         pure types, interfaces, validation — zero project imports
+    app.go        App struct, AppRepository interface
+    envelope.go   Envelope type, ValidateEnvelope pure function, HMAC signing
+    replay.go     ReplayCache interface
+    errors.go     typed domain errors
+  app/
+    application.go  Application struct { Commands, Queries }
+    commands.go     RegisterApp, UpdateApp, DeleteApp, ForwardAction handlers
+    queries.go      GetApp, ListApps handlers
+  ports/
+    http/           admin REST API handlers and action ingress
+    websocket/      Mattermost WebSocket event publisher
+  adapters/
+    kvstore/        KV-backed AppRepository implementation
+    replay/         in-memory sliding-window ReplayCache
+  plugin/
+    plugin.go       Mattermost lifecycle — composition root
+
+examples/
+  client/
+    main.go         Go sample client
+
+docs/
+  spec.md                         bootstrap protocol spec
+  superpowers/specs/              this file and future specs
+```
+
+**Dependency rule:** `domain/` imports nothing from the project. `adapters/` and `ports/` import `domain/`. `app/` imports `domain/`. `plugin/` imports all layers and wires them together.
+
+**Module path:** `github.com/yountlabs/mattermost-socket-mode`
+**Plugin ID:** `com.yountlabs.socket-mode`
+**Minimum Mattermost version:** `7.0.0`
+
+---
+
+## 3. Domain Layer
+
+### 3.1 `domain.App`
+
+The registered application record. Created only via `NewApp(...)`, which validates required fields and returns a typed error on failure.
+
+| Field | Type | Notes |
+|---|---|---|
+| `AppID` | `string` | unique, non-empty |
+| `DisplayName` | `string` | human label |
+| `Enabled` | `bool` | gate for ForwardAction |
+| `TargetUserID` | `string` | Mattermost user who receives events |
+| `Secret` | `[]byte` | HMAC key — never serialized to JSON responses |
+| `AllowedRoutes` | `[]string` | at least one required |
+| `AllowedTeamIDs` | `[]string` | optional allowlist |
+| `AllowedChannelIDs` | `[]string` | optional allowlist |
+| `SkewSeconds` | `int` | default 30 |
+| `ReplayWindowSeconds` | `int` | default 300 |
+
+### 3.2 `AppRepository` interface
+
+Defined in `domain/`, implemented in `adapters/kvstore/`.
+
+```go
+type AppRepository interface {
+    Get(ctx context.Context, appID string) (*App, error)
+    Save(ctx context.Context, app *App) error
+    Delete(ctx context.Context, appID string) error
+    List(ctx context.Context) ([]*App, error)
+}
+```
+
+### 3.3 `domain.Envelope`
+
+Parsed from the action request body. Carries all fields from the wire protocol:
+
+| Field | Type |
+|---|---|
+| `Protocol` | `string` |
+| `Version` | `string` |
+| `AppID` | `string` |
+| `Route` | `string` |
+| `EnvelopeID` | `string` |
+| `TargetUserID` | `string` |
+| `IssuedAt` | `time.Time` |
+| `ExpiresAt` | `time.Time` |
+| `ExpectsResponse` | `bool` |
+| `Payload` | `json.RawMessage` |
+| `PayloadSHA256` | `string` |
+| `Sig` | `string` |
+
+### 3.4 `ValidateEnvelope`
+
+Pure function — no I/O, fully unit-testable.
+
+```go
+func ValidateEnvelope(env *Envelope, app *App, now time.Time) error
+```
+
+Validation sequence:
+1. `Protocol == "action"` and `Version == "1"`
+2. `env.Route` is in `app.AllowedRoutes`
+3. `env.TargetUserID == app.TargetUserID`
+4. `now` is within `[IssuedAt - SkewSeconds, ExpiresAt]`
+5. SHA-256 of `Payload` matches `PayloadSHA256`
+6. HMAC-SHA256 of canonical string matches `Sig`
+
+**Canonical signing string** (newline-separated, as per `docs/spec.md`):
+```
+action
+1
+{app_id}
+{route}
+{envelope_id}
+{target_user_id}
+{issued_at_unix}
+{expires_at_unix}
+{payload_sha256}
+```
+
+Returns a typed domain error on any failure. Callers use error identity (`errors.Is`) to determine HTTP status.
+
+### 3.5 `ReplayCache` interface
+
+Defined in `domain/`, implemented in `adapters/replay/`.
+
+```go
+type ReplayCache interface {
+    Seen(ctx context.Context, envelopeID string) (bool, error)
+    Mark(ctx context.Context, envelopeID string, expiry time.Time) error
+}
+```
+
+### 3.6 Typed domain errors
+
+| Error | Meaning | HTTP mapping |
+|---|---|---|
+| `ErrNotFound` | app ID not registered | 403 |
+| `ErrAppDisabled` | app.Enabled == false | 403 |
+| `ErrRouteNotAllowed` | route not in allowlist | 403 |
+| `ErrSignatureInvalid` | HMAC mismatch | 400 |
+| `ErrExpired` | envelope outside time window | 400 |
+| `ErrReplayed` | envelope ID already seen | 400 |
+
+No internal detail is included in error responses — the HTTP port returns `{"error": "<domain error message>"}`.
+
+---
+
+## 4. Application Layer
+
+### 4.1 `Application` struct
+
+The single value threaded through all ports.
+
+```go
+type Application struct {
+    Commands Commands
+    Queries  Queries
+}
+
+type Commands struct {
+    RegisterApp   RegisterAppHandler
+    UpdateApp     UpdateAppHandler
+    DeleteApp     DeleteAppHandler
+    ForwardAction ForwardActionHandler
+}
+
+type Queries struct {
+    GetApp   GetAppHandler
+    ListApps ListAppsHandler
+}
+```
+
+### 4.2 Registration commands
+
+Each handler receives a `domain.AppRepository` via constructor injection.
+
+- **`RegisterApp`** — calls `domain.NewApp(...)` for constructor validation, then `repo.Save`. Returns error only.
+- **`UpdateApp`** — loads existing app, applies mutation, saves. Returns error only.
+- **`DeleteApp`** — confirms existence, then deletes. Returns error only.
+
+### 4.3 `ForwardAction` command
+
+Receives `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublisher`.
+
+Execution sequence:
+1. `repo.Get(appID)` — returns `ErrNotFound` if missing
+2. Check `app.Enabled` — returns `ErrAppDisabled` if false
+3. `domain.ValidateEnvelope(env, app, time.Now())` — returns domain error on failure
+4. `replay.Seen(envelopeID)` — returns `ErrReplayed` if true
+5. `replay.Mark(envelopeID, env.ExpiresAt)` — records the ID
+6. `publisher.Publish(ctx, app.TargetUserID, event)` — delivers the event
+
+Steps 4 and 5 are not atomic. The replay cache is defense-in-depth within a single instance; distributed replay deduplication is out of scope.
+
+### 4.4 `WebSocketPublisher` port interface
+
+Defined in `app/`, implemented in `ports/websocket/`.
+
+```go
+type WebSocketPublisher interface {
+    Publish(ctx context.Context, userID string, event *domain.ActionEvent) error
+}
+```
+
+### 4.5 Queries
+
+`GetApp` and `ListApps` call `repo.Get` / `repo.List` directly and return domain types. No domain mutation.
+
+### 4.6 Authorization boundary
+
+The HTTP port verifies the caller is a Mattermost system admin before invoking any command or query handler. The app layer assumes authorization is pre-checked and imports nothing from the Mattermost plugin API.
+
+---
+
+## 5. Ports
+
+### 5.1 `ports/http/` — Admin REST API and action ingress
+
+Receives `app.Application`. All admin routes require a valid Mattermost system admin session token, verified via the plugin API before dispatch.
+
+**Admin routes:**
+
+| Method | Path | Handler |
+|---|---|---|
+| `POST` | `/api/v1/apps` | `RegisterApp` command |
+| `PUT` | `/api/v1/apps/{app_id}` | `UpdateApp` command |
+| `DELETE` | `/api/v1/apps/{app_id}` | `DeleteApp` command |
+| `GET` | `/api/v1/apps/{app_id}` | `GetApp` query |
+| `GET` | `/api/v1/apps` | `ListApps` query |
+
+**Action ingress:**
+
+| Method | Path | Handler |
+|---|---|---|
+| `POST` | `/actions` | `ForwardAction` command |
+
+The `/actions` endpoint does not require a Mattermost session — it authenticates via the envelope HMAC signature instead. It parses the raw request body into a `domain.Envelope`, calls `ForwardAction`, and returns the appropriate HTTP status per the domain error mapping in §3.6.
+
+### 5.2 `ports/websocket/` — Mattermost WebSocket publisher
+
+Implements `app.WebSocketPublisher`. Calls `p.API.PublishWebSocketEvent` with:
+- `eventType`: `"custom_com.yountlabs.socket-mode_action_forwarded"`
+- `data`: map carrying serialized envelope fields (excluding `Sig` and `Secret`)
+- `broadcast`: `&model.WebsocketBroadcast{UserId: userID}`
+
+This is the only package that imports the Mattermost plugin API for event publishing.
+
+---
+
+## 6. Adapters
+
+### 6.1 `adapters/kvstore/` — App repository
+
+Implements `domain.AppRepository`. Keys: `app_<appID>`. Values: JSON-marshaled `storedApp` structs with `json:` tags — separate from the domain type. `Secret` is stored as base64. Domain ↔ storage translation happens on every read and write. `List()` uses `p.API.KVList` with the `app_` prefix.
+
+### 6.2 `adapters/replay/` — In-memory replay cache
+
+Implements `domain.ReplayCache`. A `sync.Mutex`-guarded `map[string]time.Time` of `envelopeID → expiry`. A background goroutine sweeps expired entries every 60 seconds. The goroutine is started in `OnActivate` and stopped via context cancel in `OnDeactivate`.
+
+**Known limitation:** the replay cache is per-plugin-instance. Mattermost HA deployments running multiple plugin instances do not share replay state. Replay protection holds within a single instance; cross-instance deduplication is out of scope for Level 1.
+
+---
+
+## 7. Plugin Lifecycle
+
+### 7.1 `plugin/plugin.go`
+
+```go
+type Plugin struct {
+    plugin.MattermostPlugin
+    app     app.Application
+    handler http.Handler
+}
+```
+
+**`OnActivate`** — composition root. Constructs in order:
+1. `adapters/kvstore.NewAppRepository(p.API)`
+2. `adapters/replay.NewReplayCache()` — starts sweep goroutine
+3. `ports/websocket.NewPublisher(p.API)`
+4. Builds `app.Application` with all handlers injected
+5. `ports/http.NewRouter(app)` — stored as `p.handler`
+
+Returns error on any construction failure; Mattermost will disable the plugin.
+
+**`ServeHTTP`** — delegates entirely to `p.handler`. No routing logic in the plugin struct.
+
+**`WebSocketMessageHasBeenPosted`** — no-op stub. The plugin publishes to WebSocket clients; it does not consume incoming WebSocket messages. Reserved for Level 2.
+
+**`OnDeactivate`** — cancels the replay cache sweep goroutine context.
+
+### 7.2 `plugin.json`
+
+```json
+{
+  "id": "com.yountlabs.socket-mode",
+  "name": "Socket Mode",
+  "description": "Forwards Mattermost interactive actions to apps via WebSocket.",
+  "version": "1.0.0",
+  "min_server_version": "7.0.0",
+  "server": {
+    "executables": {
+      "linux-amd64": "server/dist/plugin-linux-amd64",
+      "linux-arm64": "server/dist/plugin-linux-arm64"
+    }
+  }
+}
+```
+
+No webapp bundle — this plugin has no frontend.
+
+---
+
+## 8. Testing Strategy
+
+### Tier 1 — Unit tests (`domain/` and `app/`)
+
+`ValidateEnvelope` is covered by table-driven tests: valid envelope, expired, not-yet-valid (clock skew), bad signature, route not allowed, wrong target user, payload SHA-256 mismatch. Each test case exercises exactly one rejection path.
+
+`domain.NewApp` constructor validation is table-driven: missing `AppID`, empty `Secret`, no `AllowedRoutes`.
+
+`app/` command handlers are tested with hand-written mock implementations of `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublisher`. `ForwardAction` tests cover: happy path, app not found, app disabled, invalid envelope, already replayed, publisher failure.
+
+### Tier 2 — Integration tests (`adapters/` and `ports/`)
+
+`adapters/replay` — tests the sweep goroutine with a short sweep interval; verifies expired entries are evicted and unexpired entries survive.
+
+`adapters/kvstore` — tested using `plugintest.API` from the Mattermost plugin SDK (in-memory KV store). Covers serialization round-trips including the `Secret` base64 encoding.
+
+`ports/http` — tested with `net/http/httptest`. Each handler test constructs a real `app.Application` backed by in-memory adapters. Admin auth is tested by providing a mock Mattermost API returning either a system-admin user or a regular user, asserting `403` in the latter case.
+
+### Tier 3 — Manual E2E (`examples/client/`)
+
+The Go sample client serves as a local smoke test. It requires a live Mattermost instance and is not run in CI. Documented in the repository README.
+
+**Out of scope for tests:** load/stress testing, cross-instance replay correctness.
+
+---
+
+## 9. Release Artifacts
+
+**Build:** `make dist` produces `com.yountlabs.socket-mode-<version>.tar.gz` containing `plugin.json` and compiled server binaries for `linux-amd64` and `linux-arm64`. The Makefile fails if the `plugin.json` version and the current git tag do not match.
+
+**Distribution:** GitHub Releases. Admins install via **System Console → Plugin Management → Upload Plugin** or `mmctl plugin add`.
+
+**Versioning:** semver. `plugin.json` version and git tag must match.
+
+**No Marketplace submission** for initial release.
+
+---
+
+## 10. Go Sample Client (`examples/client/main.go`)
+
+A self-contained `main.go` using only stdlib and the Mattermost Go driver. Demonstrates:
+
+1. Load config from env vars: `MM_URL`, `MM_TOKEN`, `APP_SECRET`, `APP_ID`
+2. Register an app via `POST /api/v1/apps`
+3. Construct and HMAC-sign an action envelope
+4. POST the envelope to `/plugins/com.yountlabs.socket-mode/actions`
+5. Open a Mattermost WebSocket connection as the target user and receive the forwarded event
+
+Inline comments explain each step of the signing process. This is the primary onboarding reference for app developers.
+
+---
+
+## 11. Level 2 Extension Points
+
+Level 2 (HTTP Socket Mode) is reserved. The Level 1 design accommodates it without rewrites:
+
+- `domain/` gains `AppConnection` type and `ConnectionRepository` interface
+- `ports/websocket/` gains a `ConnectionManager`
+- `app/` gains a `ForwardHTTPRequest` command handler
+- `plugin.json` bumps to `2.x`
+- `ForwardAction` and all Level 1 code are untouched
+
+Level 2 is purely additive.
