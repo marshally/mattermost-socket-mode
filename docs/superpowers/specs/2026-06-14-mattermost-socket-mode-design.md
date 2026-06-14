@@ -137,7 +137,25 @@ action
 
 Returns a typed domain error on any failure. Callers use error identity (`errors.Is`) to determine HTTP status.
 
-### 3.5 `ReplayCache` interface
+### 3.5 `domain.ActionEvent`
+
+The value passed to `app.WebSocketPublisher.Publish`. Contains the envelope fields that are safe to deliver to the app — excludes `Sig` (internal validation artifact) and any fields derivable from app registration.
+
+| Field | Type |
+|---|---|
+| `EnvelopeID` | `string` |
+| `AppID` | `string` |
+| `Route` | `string` |
+| `TargetUserID` | `string` |
+| `IssuedAt` | `time.Time` |
+| `ExpiresAt` | `time.Time` |
+| `ExpectsResponse` | `bool` |
+| `Payload` | `json.RawMessage` |
+| `PayloadSHA256` | `string` |
+
+`ForwardAction` constructs an `ActionEvent` from a validated `Envelope` before calling the publisher.
+
+### 3.6 `ReplayCache` interface
 
 Defined in `domain/`, implemented in `adapters/replay/`.
 
@@ -152,7 +170,7 @@ type ReplayCache interface {
 
 | Error | Meaning | HTTP mapping |
 |---|---|---|
-| `ErrNotFound` | app ID not registered | 403 |
+| `ErrNotFound` | app ID not registered | 403 (not 404 — avoids app ID enumeration) |
 | `ErrAppDisabled` | app.Enabled == false | 403 |
 | `ErrRouteNotAllowed` | route not in allowlist | 403 |
 | `ErrSignatureInvalid` | HMAC mismatch | 400 |
@@ -193,7 +211,7 @@ type Queries struct {
 Each handler receives a `domain.AppRepository` via constructor injection.
 
 - **`RegisterApp`** — calls `domain.NewApp(...)` for constructor validation, then `repo.Save`. Returns error only.
-- **`UpdateApp`** — loads existing app, applies mutation, saves. Returns error only.
+- **`UpdateApp`** — loads existing app, applies mutation, saves. Returns error only. Mutable fields: `DisplayName`, `Enabled`, `TargetUserID`, `Secret` (rotation supported), `AllowedRoutes`, `AllowedTeamIDs`, `AllowedChannelIDs`, `SkewSeconds`, `ReplayWindowSeconds`. `AppID` is immutable — it is the identity key and cannot be changed after registration.
 - **`DeleteApp`** — confirms existence, then deletes. Returns error only.
 
 ### 4.3 `ForwardAction` command
