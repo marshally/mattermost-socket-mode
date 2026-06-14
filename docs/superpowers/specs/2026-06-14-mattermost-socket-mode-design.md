@@ -357,7 +357,7 @@ type Queries struct {
 Each handler receives a `domain.AppRepository` via constructor injection.
 
 - **`RegisterApp`** — calls `domain.NewApp(...)` for constructor validation, then `repo.Save`. Returns error only.
-- **`UpdateApp`** — loads existing app, applies mutation, saves. Returns error only. Mutable fields: `DisplayName`, `Enabled`, `TargetUserID`, `Secret` (rotation supported), `AllowedRoutes`, `AllowedTeamIDs`, `AllowedChannelIDs`, `SkewSeconds`, `ReplayWindowSeconds`. `AppID` is immutable — it is the identity key and cannot be changed after registration.
+- **`UpdateApp`** — loads existing app, applies mutation, saves. Returns error only. Mutable fields: `DisplayName`, `Enabled`, `TargetUserID`, `Secret` (rotation supported and write-only), `AllowedRoutes`, `AllowedTeamIDs`, `AllowedChannelIDs`, `SkewSeconds`, `ReplayWindowSeconds`. `AppID` is immutable — it is the identity key and cannot be changed after registration.
 - **`DeleteApp`** — confirms existence, then deletes. Returns error only.
 
 ### 4.3 `ForwardAction` command
@@ -389,7 +389,23 @@ type WebSocketPublisher interface {
 
 ### 4.5 Queries
 
-`GetApp` and `ListApps` call `repo.Get` / `repo.List` directly and return domain types. No domain mutation.
+`GetApp` and `ListApps` call `repo.Get` / `repo.List` and map domain apps into read-side DTOs. No domain mutation.
+
+```go
+type AppView struct {
+    AppID               string
+    DisplayName         string
+    Enabled             bool
+    TargetUserID        string
+    AllowedRoutes       []string
+    AllowedTeamIDs      []string
+    AllowedChannelIDs   []string
+    SkewSeconds         int
+    ReplayWindowSeconds int
+}
+```
+
+`AppView` intentionally omits `Secret`. Admin query responses must never return current or historical HMAC secret values, signatures, or derived secret material. Secret rotation happens only through `RegisterApp` and `UpdateApp` command inputs.
 
 ### 4.6 Authorization boundary
 
@@ -505,7 +521,7 @@ No webapp bundle — this plugin has no frontend.
 
 `domain.NewApp` constructor validation is table-driven: missing `AppID`, empty `Secret`, no `AllowedRoutes`.
 
-`app/` command handlers are tested with hand-written mock implementations of `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublisher`. `ForwardAction` tests cover: happy path, app not found, app disabled, invalid envelope, team not allowed, channel not allowed, already replayed, publisher failure, and published event metadata.
+`app/` command handlers are tested with hand-written mock implementations of `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublisher`. `ForwardAction` tests cover: happy path, app not found, app disabled, invalid envelope, team not allowed, channel not allowed, already replayed, publisher failure, and published event metadata. Query tests assert `AppView` responses omit `Secret`.
 
 ### Tier 2 — Integration tests (`adapters/` and `ports/`)
 
