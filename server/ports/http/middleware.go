@@ -54,6 +54,12 @@ func recordOutcome(operation string, started time.Time, status int, fields map[s
 	for _, key := range []string{
 		"app_id",
 		"target_user_id",
+		"route",
+		"envelope_id",
+		"team_id",
+		"channel_id",
+		"post_id",
+		"click_user_id",
 		"route_count",
 		"team_allowlist_count",
 		"channel_allowlist_count",

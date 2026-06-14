@@ -3,7 +3,6 @@ package http
 import (
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"net/http"
 	"time"
 
@@ -29,7 +28,7 @@ func handleForwardAction(application app.Application) http.Handler {
 		started := time.Now()
 		status := http.StatusOK
 		fields := map[string]any{"context": r.Context()}
-		defer func() { recordActionOutcome(started, status, fields) }()
+		defer func() { recordOutcome("action_ingress", started, status, fields) }()
 
 		var req actionIngressRequest
 		if err := decodeJSONBody(w, r, &req); err != nil {
@@ -115,32 +114,4 @@ func actionErrorClass(err error) string {
 	default:
 		return "internal_error"
 	}
-}
-
-func recordActionOutcome(started time.Time, status int, fields map[string]any) {
-	recordOutcome("action_ingress", started, status, fields)
-
-	attrs := []slog.Attr{
-		slog.String("operation", "action_ingress"),
-		slog.Int("status", status),
-		slog.Int64("duration_ms", time.Since(started).Milliseconds()),
-	}
-	for _, key := range []string{
-		"app_id",
-		"route",
-		"envelope_id",
-		"target_user_id",
-		"team_id",
-		"channel_id",
-		"post_id",
-		"click_user_id",
-		"error_class",
-	} {
-		value, ok := fields[key]
-		if !ok {
-			continue
-		}
-		attrs = append(attrs, slog.Any(key, value))
-	}
-	slog.LogAttrs(contextFromFields(fields), slog.LevelInfo, "action_ingress", attrs...)
 }

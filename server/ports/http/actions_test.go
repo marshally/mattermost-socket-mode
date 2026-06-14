@@ -232,24 +232,48 @@ func TestForwardAction_LogsOutcomeWithoutSecrets(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
 	}
-	logText := logs.String()
-	for _, want := range []string{
-		"action_ingress",
-		`"status":200`,
-		`"app_id":"app-logs"`,
-		`"route":"r"`,
-		`"envelope_id":"env-001"`,
-		`"target_user_id":"target-user"`,
-		`"team_id":"team-1"`,
-		`"channel_id":"channel-1"`,
-		`"post_id":"post-1"`,
-		`"click_user_id":"click-user"`,
-	} {
-		if !strings.Contains(logText, want) {
-			t.Fatalf("log %q does not contain %q", logText, want)
+
+	var actionLogs []map[string]any
+	for _, line := range strings.Split(strings.TrimSpace(logs.String()), "\n") {
+		if line == "" {
+			continue
+		}
+		var entry map[string]any
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			t.Fatalf("log line is not JSON: %v; line: %s", err, line)
+		}
+		if entry["operation"] == "action_ingress" {
+			actionLogs = append(actionLogs, entry)
 		}
 	}
-	for _, forbidden := range []string{"secret-value", "sig", "signature", string(body), "approve"} {
+
+	if len(actionLogs) != 1 {
+		t.Fatalf("action_ingress log count = %d, want 1; logs: %s", len(actionLogs), logs.String())
+	}
+	actionLog := actionLogs[0]
+	for key, want := range map[string]any{
+		"operation":      "action_ingress",
+		"status":         float64(200),
+		"app_id":         "app-logs",
+		"route":          "r",
+		"envelope_id":    "env-001",
+		"target_user_id": "target-user",
+		"team_id":        "team-1",
+		"channel_id":     "channel-1",
+		"post_id":        "post-1",
+		"click_user_id":  "click-user",
+	} {
+		if got := actionLog[key]; got != want {
+			t.Fatalf("action log %s = %#v, want %#v; log: %#v", key, got, want, actionLog)
+		}
+	}
+	for _, forbidden := range []string{"secret", "sig", "signature", "payload", "body"} {
+		if _, ok := actionLog[forbidden]; ok {
+			t.Fatalf("action log contains forbidden key %q: %#v", forbidden, actionLog)
+		}
+	}
+	logText := logs.String()
+	for _, forbidden := range []string{"secret-value", string(body), "approve"} {
 		if strings.Contains(logText, forbidden) {
 			t.Fatalf("log %q contains forbidden value %q", logText, forbidden)
 		}
