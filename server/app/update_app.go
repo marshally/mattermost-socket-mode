@@ -6,10 +6,13 @@ import (
 	"github.com/yountlabs/mattermost-socket-mode/server/domain"
 )
 
+// UpdateAppCommand is a patch: empty string and nil/empty Secret, AllowedRoutes,
+// and timing fields preserve current values. Nil Enabled, AllowedTeamIDs, and
+// AllowedChannelIDs preserve; non-nil values replace, including false or empty.
 type UpdateAppCommand struct {
 	AppID               string
 	DisplayName         string
-	Enabled             bool
+	Enabled             *bool
 	TargetUserID        string
 	Secret              []byte
 	AllowedRoutes       []string
@@ -38,7 +41,9 @@ func (h *updateAppHandler) Handle(ctx context.Context, cmd UpdateAppCommand) err
 			return err
 		}
 	}
-	registered.SetEnabled(cmd.Enabled)
+	if cmd.Enabled != nil {
+		registered.SetEnabled(*cmd.Enabled)
+	}
 	if cmd.TargetUserID != "" {
 		if err := registered.SetTargetUser(cmd.TargetUserID); err != nil {
 			return err
@@ -54,11 +59,15 @@ func (h *updateAppHandler) Handle(ctx context.Context, cmd UpdateAppCommand) err
 			return err
 		}
 	}
-	if err := registered.SetAllowedTeams(cmd.AllowedTeamIDs); err != nil {
-		return err
+	if cmd.AllowedTeamIDs != nil {
+		if err := registered.SetAllowedTeams(cmd.AllowedTeamIDs); err != nil {
+			return err
+		}
 	}
-	if err := registered.SetAllowedChannels(cmd.AllowedChannelIDs); err != nil {
-		return err
+	if cmd.AllowedChannelIDs != nil {
+		if err := registered.SetAllowedChannels(cmd.AllowedChannelIDs); err != nil {
+			return err
+		}
 	}
 	if cmd.SkewSeconds > 0 || cmd.ReplayWindowSeconds > 0 {
 		skewSeconds := cmd.SkewSeconds

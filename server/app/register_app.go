@@ -8,6 +8,8 @@ import (
 	"github.com/yountlabs/mattermost-socket-mode/server/domain"
 )
 
+var ErrAppAlreadyRegistered = errors.New("app already registered")
+
 type RegisterAppCommand struct {
 	AppID               string
 	DisplayName         string
@@ -31,7 +33,7 @@ func NewRegisterAppHandler(repo domain.AppRepository) RegisterAppHandler {
 
 func (h *registerAppHandler) Handle(ctx context.Context, cmd RegisterAppCommand) error {
 	if _, err := h.repo.Get(ctx, cmd.AppID); err == nil {
-		return fmt.Errorf("app %q already exists: %w", cmd.AppID, domain.ErrInvalidApp)
+		return fmt.Errorf("app %q already exists: %w", cmd.AppID, ErrAppAlreadyRegistered)
 	} else if !errors.Is(err, domain.ErrNotFound) {
 		return err
 	}

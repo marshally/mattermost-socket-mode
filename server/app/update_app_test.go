@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -18,7 +19,7 @@ func TestUpdateApp_Valid(t *testing.T) {
 	err := h.Handle(context.Background(), app.UpdateAppCommand{
 		AppID:         "app1",
 		DisplayName:   "Updated",
-		Enabled:       true,
+		Enabled:       boolPtr(true),
 		TargetUserID:  "newuser",
 		AllowedRoutes: []string{"r", "s"},
 	})
@@ -26,6 +27,7 @@ func TestUpdateApp_Valid(t *testing.T) {
 	a, _ := repo.Get(context.Background(), "app1")
 	assert.Equal(t, "Updated", a.DisplayName())
 	assert.Equal(t, "newuser", a.TargetUserID())
+	assert.True(t, a.Enabled())
 }
 
 func TestUpdateApp_NotFound(t *testing.T) {
@@ -72,6 +74,79 @@ func TestUpdateApp_RotatesSecretOnlyWhenProvided(t *testing.T) {
 	assert.Equal(t, []byte("newsec"), a.Data().Secret)
 }
 
+func TestUpdateApp_PreservesPatchFieldsWhenOmitted(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockRepo()
+	_ = repo.Save(ctx, mustAppConfig(domain.AppConfig{
+		AppID:             "app1",
+		Enabled:           true,
+		TargetUserID:      "target-user",
+		Secret:            []byte("s"),
+		AllowedRoutes:     []string{"r"},
+		AllowedTeamIDs:    []string{"team1"},
+		AllowedChannelIDs: []string{"chan1"},
+	}))
+	h := app.NewUpdateAppHandler(repo)
+
+	err := h.Handle(ctx, app.UpdateAppCommand{AppID: "app1"})
+
+	require.NoError(t, err)
+	a, err := repo.Get(ctx, "app1")
+	require.NoError(t, err)
+	assert.True(t, a.Enabled())
+	assert.Equal(t, []string{"team1"}, a.AllowedTeamIDs())
+	assert.Equal(t, []string{"chan1"}, a.AllowedChannelIDs())
+}
+
+func TestUpdateApp_ExplicitFalseDisablesApp(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockRepo()
+	_ = repo.Save(ctx, mustAppConfig(domain.AppConfig{
+		AppID:         "app1",
+		Enabled:       true,
+		TargetUserID:  "target-user",
+		Secret:        []byte("s"),
+		AllowedRoutes: []string{"r"},
+	}))
+	h := app.NewUpdateAppHandler(repo)
+
+	err := h.Handle(ctx, app.UpdateAppCommand{
+		AppID:   "app1",
+		Enabled: boolPtr(false),
+	})
+
+	require.NoError(t, err)
+	a, err := repo.Get(ctx, "app1")
+	require.NoError(t, err)
+	assert.False(t, a.Enabled())
+}
+
+func TestUpdateApp_ExplicitEmptyAllowlistsClearTeamsAndChannels(t *testing.T) {
+	ctx := context.Background()
+	repo := newMockRepo()
+	_ = repo.Save(ctx, mustAppConfig(domain.AppConfig{
+		AppID:             "app1",
+		TargetUserID:      "target-user",
+		Secret:            []byte("s"),
+		AllowedRoutes:     []string{"r"},
+		AllowedTeamIDs:    []string{"team1"},
+		AllowedChannelIDs: []string{"chan1"},
+	}))
+	h := app.NewUpdateAppHandler(repo)
+
+	err := h.Handle(ctx, app.UpdateAppCommand{
+		AppID:             "app1",
+		AllowedTeamIDs:    []string{},
+		AllowedChannelIDs: []string{},
+	})
+
+	require.NoError(t, err)
+	a, err := repo.Get(ctx, "app1")
+	require.NoError(t, err)
+	assert.Empty(t, a.AllowedTeamIDs())
+	assert.Empty(t, a.AllowedChannelIDs())
+}
+
 func TestUpdateApp_AppliesAllowlistsAndTiming(t *testing.T) {
 	ctx := context.Background()
 	repo := newMockRepo()
@@ -113,4 +188,30 @@ func TestUpdateApp_PreservesZeroTimingSide(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, 45, a.SkewSeconds())
 	assert.Equal(t, 300, a.ReplayWindowSeconds())
+}
+
+func TestUpdateApp_ReturnsSaveError(t *testing.T) {
+	repo := newMockRepo()
+	_ = repo.Save(context.Background(), mustApp("app1", []byte("oldsec"), []string{"r"}))
+	repo.saveErr = errors.New("save failed")
+	h := app.NewUpdateAppHandler(repo)
+
+	err := h.Handle(context.Background(), app.UpdateAppCommand{
+		AppID:       "app1",
+		DisplayName: "Updated",
+	})
+
+	assert.ErrorIs(t, err, repo.saveErr)
+}
+
+func boolPtr(v bool) *bool {
+	return &v
+}
+
+func mustAppConfig(cfg domain.AppConfig) *domain.App {
+	a, err := domain.NewApp(cfg)
+	if err != nil {
+		panic(err)
+	}
+	return a
 }
