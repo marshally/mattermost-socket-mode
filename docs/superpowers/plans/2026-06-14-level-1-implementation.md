@@ -6,7 +6,7 @@
 
 **Architecture:** Ports-and-adapters (Go with the Domain). `domain/` owns pure types and interfaces with zero external imports. `app/` orchestrates domain logic with injected ports. `ports/` (HTTP, WebSocket) and `adapters/` (kvstore, replay) bridge to Mattermost APIs. `plugin/` is the composition root.
 
-**Tech Stack:** Go 1.21, `github.com/mattermost/mattermost-server/v6` plugin SDK, stdlib only for crypto (`crypto/hmac`, `crypto/sha256`), `github.com/stretchr/testify` for assertions, `plugintest.API` for adapter tests.
+**Tech Stack:** Go 1.21, `github.com/mattermost/mattermost-server/v6` plugin SDK, stdlib only for crypto (`crypto/hmac`, `crypto/sha256`) and structured logging (`log/slog`), `github.com/stretchr/testify` for assertions, `plugintest.API` for adapter tests.
 
 ---
 
@@ -17,6 +17,7 @@ go.mod
 go.sum
 plugin.json
 Makefile
+.gitignore
 server/
   main.go
   domain/
@@ -63,6 +64,7 @@ examples/
 - Create: `plugin.json`
 - Create: `Makefile`
 - Create: `server/main.go`
+- Update: `.gitignore`
 
 - [ ] **Step 1: Create go.mod**
 
@@ -101,18 +103,20 @@ require (
 PLUGIN_ID := com.yountlabs.socket-mode
 PLUGIN_VERSION := $(shell grep '"version"' plugin.json | sed 's/.*: "\(.*\)".*/\1/')
 
-.PHONY: dist test lint
+.PHONY: dist test lint check-version
 
 dist: check-version
-	mkdir -p dist/server
+	rm -rf server/dist $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz.sha256
+	mkdir -p server/dist
 	cd server && \
 		GOOS=linux GOARCH=amd64 go build -o dist/plugin-linux-amd64 . && \
 		GOOS=linux GOARCH=arm64 go build -o dist/plugin-linux-arm64 .
-	cp -r dist/server server/dist || true
 	tar -czf $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz \
 		plugin.json \
 		server/dist/plugin-linux-amd64 \
 		server/dist/plugin-linux-arm64
+	shasum -a 256 $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz > $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz.sha256
+	tar -tzf $(PLUGIN_ID)-$(PLUGIN_VERSION).tar.gz | sort
 
 test:
 	cd server && go test ./...
@@ -128,7 +132,21 @@ check-version:
 	fi
 ```
 
-- [ ] **Step 4: Create server/main.go**
+- [ ] **Step 4: Update .gitignore**
+
+Ensure generated release bundles, checksums, build directories, and local sample-client binaries stay out of commits:
+
+```gitignore
+.DS_Store
+dist/
+tmp/
+*.log
+*.tar.gz
+*.tar.gz.sha256
+examples/client/client
+```
+
+- [ ] **Step 5: Create server/main.go**
 
 ```go
 package main
@@ -143,7 +161,7 @@ func main() {
 }
 ```
 
-- [ ] **Step 5: Download dependencies and verify build**
+- [ ] **Step 6: Download dependencies and verify build**
 
 ```bash
 cd server && go mod tidy && go build ./...
@@ -151,10 +169,10 @@ cd server && go mod tidy && go build ./...
 
 Expected: no errors.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
-git add go.mod go.sum plugin.json Makefile server/main.go
+git add .gitignore go.mod go.sum plugin.json Makefile server/main.go
 git commit -m "feat: scaffold repository — go.mod, plugin.json, Makefile, server/main.go"
 ```
 
@@ -202,19 +220,33 @@ func TestNewApp_Valid(t *testing.T) {
 }
 
 func TestNewApp_MissingAppID(t *testing.T) {
-	_, err := domain.NewApp(domain.AppConfig{Secret: []byte("s"), AllowedRoutes: []string{"r"}})
+	_, err := domain.NewApp(domain.AppConfig{
+		TargetUserID: "user1", Secret: []byte("s"), AllowedRoutes: []string{"r"},
+	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, domain.ErrInvalidApp)
 }
 
 func TestNewApp_EmptySecret(t *testing.T) {
-	_, err := domain.NewApp(domain.AppConfig{AppID: "a", AllowedRoutes: []string{"r"}})
+	_, err := domain.NewApp(domain.AppConfig{
+		AppID: "a", TargetUserID: "user1", AllowedRoutes: []string{"r"},
+	})
+	require.Error(t, err)
+	assert.ErrorIs(t, err, domain.ErrInvalidApp)
+}
+
+func TestNewApp_MissingTargetUser(t *testing.T) {
+	_, err := domain.NewApp(domain.AppConfig{
+		AppID: "a", Secret: []byte("s"), AllowedRoutes: []string{"r"},
+	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, domain.ErrInvalidApp)
 }
 
 func TestNewApp_NoRoutes(t *testing.T) {
-	_, err := domain.NewApp(domain.AppConfig{AppID: "a", Secret: []byte("s")})
+	_, err := domain.NewApp(domain.AppConfig{
+		AppID: "a", TargetUserID: "user1", Secret: []byte("s"),
+	})
 	require.Error(t, err)
 	assert.ErrorIs(t, err, domain.ErrInvalidApp)
 }
@@ -236,7 +268,7 @@ func TestApp_SetTargetUser_RejectsEmpty(t *testing.T) {
 
 func TestApp_Data_RoundTrip(t *testing.T) {
 	cfg := domain.AppConfig{
-		AppID: "app1", Secret: []byte("sec"), AllowedRoutes: []string{"r"},
+		AppID: "app1", TargetUserID: "user1", Secret: []byte("sec"), AllowedRoutes: []string{"r"},
 		SkewSeconds: 60, ReplayWindowSeconds: 120,
 	}
 	app, err := domain.NewApp(cfg)
@@ -251,7 +283,7 @@ func TestApp_Data_RoundTrip(t *testing.T) {
 func mustNewApp(t *testing.T) *domain.App {
 	t.Helper()
 	app, err := domain.NewApp(domain.AppConfig{
-		AppID: "app", Secret: []byte("secret"), AllowedRoutes: []string{"route"},
+		AppID: "app", TargetUserID: "target-user", Secret: []byte("secret"), AllowedRoutes: []string{"route"},
 	})
 	require.NoError(t, err)
 	return app
@@ -332,6 +364,9 @@ func NewApp(cfg AppConfig) (*App, error) {
 	}
 	if len(cfg.Secret) == 0 {
 		return nil, fmt.Errorf("secret is required: %w", ErrInvalidApp)
+	}
+	if cfg.TargetUserID == "" {
+		return nil, fmt.Errorf("target_user_id is required: %w", ErrInvalidApp)
 	}
 	if len(cfg.AllowedRoutes) == 0 {
 		return nil, fmt.Errorf("at least one allowed_route is required: %w", ErrInvalidApp)
@@ -553,6 +588,30 @@ func TestValidateEnvelope_ExpectsResponseTrue(t *testing.T) {
 	assert.ErrorIs(t, domain.ValidateEnvelope(env, app, now), domain.ErrSignatureInvalid)
 }
 
+func TestValidateEnvelope_RejectsLevel2ReservedFields(t *testing.T) {
+	app := mustNewApp(t)
+	now := time.Unix(1_000_000, 0)
+	reserved := []string{
+		"reply_to",
+		"deadline_ms",
+		"request_method",
+		"request_path",
+		"request_headers",
+		"request_body_sha256",
+		"response_mode",
+	}
+
+	for _, field := range reserved {
+		t.Run(field, func(t *testing.T) {
+			env := buildSignedEnvelope(t, app, now, "chat.answer")
+			env.ReservedFields = map[string]json.RawMessage{
+				field: json.RawMessage(`"reserved"`),
+			}
+			assert.ErrorIs(t, domain.ValidateEnvelope(env, app, now), domain.ErrSignatureInvalid)
+		})
+	}
+}
+
 func TestParseEnvelope_RoundTrip(t *testing.T) {
 	raw := []byte(`{
 		"protocol":"mattermost.socket_mode","version":1,
@@ -567,6 +626,34 @@ func TestParseEnvelope_RoundTrip(t *testing.T) {
 	assert.Equal(t, 1, env.Version)
 	assert.Equal(t, time.Unix(1000000, 0), env.IssuedAt)
 	assert.Equal(t, time.Unix(1000300, 0), env.ExpiresAt)
+}
+
+func TestParseEnvelope_AllowsNullReservedFields(t *testing.T) {
+	raw := []byte(`{
+		"protocol":"mattermost.socket_mode","version":1,
+		"app_id":"app","route":"r","envelope_id":"eid",
+		"target_user_id":"uid","issued_at":1000000,"expires_at":1000300,
+		"expects_response":false,"payload":{"k":"v"},
+		"payload_sha256":"abc","sig":"xyz",
+		"reply_to": null
+	}`)
+	env, err := domain.ParseEnvelope(raw)
+	require.NoError(t, err)
+	assert.Empty(t, env.ReservedFields)
+}
+
+func TestParseEnvelope_CapturesNonNullReservedFields(t *testing.T) {
+	raw := []byte(`{
+		"protocol":"mattermost.socket_mode","version":1,
+		"app_id":"app","route":"r","envelope_id":"eid",
+		"target_user_id":"uid","issued_at":1000000,"expires_at":1000300,
+		"expects_response":false,"payload":{"k":"v"},
+		"payload_sha256":"abc","sig":"xyz",
+		"reply_to": "abc"
+	}`)
+	env, err := domain.ParseEnvelope(raw)
+	require.NoError(t, err)
+	assert.Contains(t, env.ReservedFields, "reply_to")
 }
 
 // helpers shared with app_test.go — note: mustNewApp is already defined in app_test.go,
@@ -605,6 +692,7 @@ cd server && go test ./domain/... 2>&1 | head -5
 package domain
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"time"
@@ -624,6 +712,7 @@ type Envelope struct {
 	Payload         json.RawMessage
 	PayloadSHA256   string
 	Sig             string
+	ReservedFields  map[string]json.RawMessage
 }
 
 type envelopeWire struct {
@@ -647,6 +736,29 @@ func ParseEnvelope(data []byte) (*Envelope, error) {
 	if err := json.Unmarshal(data, &w); err != nil {
 		return nil, err
 	}
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return nil, err
+	}
+	reserved := map[string]json.RawMessage{}
+	for _, field := range []string{
+		"reply_to",
+		"deadline_ms",
+		"request_method",
+		"request_path",
+		"request_headers",
+		"request_body_sha256",
+		"response_mode",
+	} {
+		value, ok := raw[field]
+		if !ok || bytes.Equal(bytes.TrimSpace(value), []byte("null")) {
+			continue
+		}
+		reserved[field] = append(json.RawMessage(nil), value...)
+	}
+	if len(reserved) == 0 {
+		reserved = nil
+	}
 	return &Envelope{
 		Protocol:        w.Protocol,
 		Version:         w.Version,
@@ -660,6 +772,7 @@ func ParseEnvelope(data []byte) (*Envelope, error) {
 		Payload:         w.Payload,
 		PayloadSHA256:   w.PayloadSHA256,
 		Sig:             w.Sig,
+		ReservedFields:  reserved,
 	}, nil
 }
 
@@ -757,6 +870,9 @@ func ValidateEnvelope(env *Envelope, app *App, now time.Time) error {
 	}
 	if env.ExpectsResponse {
 		return ErrSignatureInvalid // Level 1 must be false
+	}
+	if len(env.ReservedFields) > 0 {
+		return ErrSignatureInvalid // Level 2 fields must be omitted or null
 	}
 
 	// Route allowlist (checked before sig so route errors are explicit)
@@ -1040,7 +1156,7 @@ func TestRegisterApp_Valid(t *testing.T) {
 	repo := newMockRepo()
 	h := app.NewRegisterAppHandler(repo)
 	err := h.Handle(context.Background(), app.RegisterAppCommand{
-		AppID: "app1", Secret: []byte("secret"), AllowedRoutes: []string{"r"},
+		AppID: "app1", TargetUserID: "target-user", Secret: []byte("secret"), AllowedRoutes: []string{"r"},
 	})
 	require.NoError(t, err)
 	saved, err := repo.Get(context.Background(), "app1")
@@ -1054,10 +1170,20 @@ func TestRegisterApp_InvalidConfig(t *testing.T) {
 	assert.ErrorIs(t, err, domain.ErrInvalidApp)
 }
 
+func TestRegisterApp_MissingTargetUser(t *testing.T) {
+	h := app.NewRegisterAppHandler(newMockRepo())
+	err := h.Handle(context.Background(), app.RegisterAppCommand{
+		AppID: "app1", Secret: []byte("s"), AllowedRoutes: []string{"r"},
+	})
+	assert.ErrorIs(t, err, domain.ErrInvalidApp)
+}
+
 func TestRegisterApp_DuplicateID(t *testing.T) {
 	repo := newMockRepo()
 	h := app.NewRegisterAppHandler(repo)
-	cmd := app.RegisterAppCommand{AppID: "app1", Secret: []byte("s"), AllowedRoutes: []string{"r"}}
+	cmd := app.RegisterAppCommand{
+		AppID: "app1", TargetUserID: "target-user", Secret: []byte("s"), AllowedRoutes: []string{"r"},
+	}
 	require.NoError(t, h.Handle(context.Background(), cmd))
 	// second registration with same ID should fail
 	err := h.Handle(context.Background(), cmd)
@@ -1071,6 +1197,7 @@ package app_test
 
 import (
 	"context"
+	"encoding/json"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -1350,7 +1477,7 @@ func TestGetApp_ReturnsView(t *testing.T) {
 	view, err := h.Handle(context.Background(), "app1")
 	require.NoError(t, err)
 	assert.Equal(t, "app1", view.AppID)
-	assert.Empty(t, view.Secret) // never returned
+	assertNoSecretFields(t, view)
 }
 
 func TestGetApp_NotFound(t *testing.T) {
@@ -1368,8 +1495,20 @@ func TestListApps_OmitsSecret(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, views, 2)
 	for _, v := range views {
-		assert.Empty(t, v.Secret)
+		assertNoSecretFields(t, v)
 	}
+}
+
+func assertNoSecretFields(t *testing.T, v interface{}) {
+	t.Helper()
+	data, err := json.Marshal(v)
+	require.NoError(t, err)
+	var fields map[string]interface{}
+	require.NoError(t, json.Unmarshal(data, &fields))
+	assert.NotContains(t, fields, "secret")
+	assert.NotContains(t, fields, "Secret")
+	assert.NotContains(t, fields, "sig")
+	assert.NotContains(t, fields, "signature")
 }
 ```
 
@@ -1386,16 +1525,15 @@ import (
 
 // AppView is the read-side DTO. Secret is intentionally absent.
 type AppView struct {
-	AppID               string
-	DisplayName         string
-	Enabled             bool
-	TargetUserID        string
-	AllowedRoutes       []string
-	AllowedTeamIDs      []string
-	AllowedChannelIDs   []string
-	SkewSeconds         int
-	ReplayWindowSeconds int
-	Secret              []byte // always nil/empty in responses
+	AppID               string   `json:"app_id"`
+	DisplayName         string   `json:"display_name"`
+	Enabled             bool     `json:"enabled"`
+	TargetUserID        string   `json:"target_user_id"`
+	AllowedRoutes       []string `json:"allowed_routes"`
+	AllowedTeamIDs      []string `json:"allowed_team_ids"`
+	AllowedChannelIDs   []string `json:"allowed_channel_ids"`
+	SkewSeconds         int      `json:"skew_seconds"`
+	ReplayWindowSeconds int      `json:"replay_window_seconds"`
 }
 
 func toView(a *domain.App) *AppView {
@@ -2277,6 +2415,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -2369,13 +2508,60 @@ func TestRegisterApp_Success(t *testing.T) {
 	assert.Equal(t, http.StatusCreated, w.Code)
 }
 
+func TestRegisterApp_LogsOutcomeWithoutSecrets(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	api := sysAdminAPI()
+	application := buildApp(t, api)
+	router := httpport.NewRouter(application, api)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"app_id": "app1", "secret": "c2VjcmV0", "allowed_routes": []string{"r"},
+		"target_user_id": "uid",
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps", bytes.NewReader(body))
+	req.Header.Set("Mattermost-User-Id", "admin1")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusCreated, w.Code)
+
+	logLine := logs.String()
+	assert.Contains(t, logLine, "admin_register_app")
+	assert.Contains(t, logLine, `"app_id"`)
+	assert.Contains(t, logLine, "app1")
+	assert.Contains(t, logLine, `"target_user_id"`)
+	assert.Contains(t, logLine, "uid")
+	assert.Contains(t, logLine, `"status":201`)
+	assert.NotContains(t, logLine, "c2VjcmV0")
+	assert.NotContains(t, logLine, `"secret"`)
+	assert.NotContains(t, logLine, `"sig"`)
+}
+
+func TestRegisterApp_MissingTargetUser(t *testing.T) {
+	api := sysAdminAPI()
+	application := buildApp(t, api)
+	router := httpport.NewRouter(application, api)
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"app_id": "app1", "secret": "c2VjcmV0", "allowed_routes": []string{"r"},
+	})
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/apps", bytes.NewReader(body))
+	req.Header.Set("Mattermost-User-Id", "admin1")
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
 func TestGetApp_SecretOmitted(t *testing.T) {
 	api := sysAdminAPI()
 	application := buildApp(t, api)
 
 	// Pre-populate the repo via the Register command
 	err := application.Commands.RegisterApp.Handle(context.Background(), app.RegisterAppCommand{
-		AppID: "app1", Secret: []byte("mysecret"), AllowedRoutes: []string{"r"},
+		AppID: "app1", TargetUserID: "target-user", Secret: []byte("mysecret"), AllowedRoutes: []string{"r"},
 	})
 	require.NoError(t, err)
 
@@ -2388,8 +2574,10 @@ func TestGetApp_SecretOmitted(t *testing.T) {
 
 	var resp map[string]interface{}
 	require.NoError(t, json.NewDecoder(w.Body).Decode(&resp))
-	_, hasSecret := resp["secret"]
-	assert.False(t, hasSecret, "secret must not appear in GET response")
+	assert.NotContains(t, resp, "secret")
+	assert.NotContains(t, resp, "Secret")
+	assert.NotContains(t, resp, "sig")
+	assert.NotContains(t, resp, "signature")
 }
 ```
 
@@ -2399,8 +2587,11 @@ func TestGetApp_SecretOmitted(t *testing.T) {
 package http
 
 import (
+	"encoding/json"
+	"log/slog"
 	"net/http"
 	"strings"
+	"time"
 
 	"github.com/mattermost/mattermost-server/v6/model"
 	"github.com/mattermost/mattermost-server/v6/plugin"
@@ -2437,9 +2628,32 @@ func writeJSON(w http.ResponseWriter, status int, v interface{}) {
 	w.WriteHeader(status)
 	json.NewEncoder(w).Encode(v)
 }
-```
 
-Note: add `"encoding/json"` import to middleware.go.
+func methodOnly(method string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method {
+			w.Header().Set("Allow", method)
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func recordOutcome(r *http.Request, operation string, status int, started time.Time, fields map[string]interface{}) {
+	attrs := []slog.Attr{
+		slog.String("operation", operation),
+		slog.String("method", r.Method),
+		slog.String("path", r.URL.Path),
+		slog.Int("status", status),
+		slog.Int64("duration_ms", time.Since(started).Milliseconds()),
+	}
+	for k, v := range fields {
+		attrs = append(attrs, slog.Any(k, v))
+	}
+	slog.LogAttrs(r.Context(), slog.LevelInfo, "mattermost_socket_mode_request", attrs...)
+}
+```
 
 - [ ] **Step 3: Create server/ports/http/admin.go**
 
@@ -2497,6 +2711,36 @@ func handleRegisterApp(application app.Application) http.HandlerFunc {
 			return
 		}
 		w.WriteHeader(http.StatusCreated)
+	}
+}
+
+func handleAppsCollection(application app.Application) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodPost:
+			handleRegisterApp(application).ServeHTTP(w, r)
+		case http.MethodGet:
+			handleListApps(application).ServeHTTP(w, r)
+		default:
+			w.Header().Set("Allow", "GET, POST")
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
+	}
+}
+
+func handleAppResource(application app.Application) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method {
+		case http.MethodGet:
+			handleGetApp(application).ServeHTTP(w, r)
+		case http.MethodPut:
+			handleUpdateApp(application).ServeHTTP(w, r)
+		case http.MethodDelete:
+			handleDeleteApp(application).ServeHTTP(w, r)
+		default:
+			w.Header().Set("Allow", "DELETE, GET, PUT")
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		}
 	}
 }
 
@@ -2587,20 +2831,42 @@ func NewRouter(application app.Application, api plugin.API) http.Handler {
 	mux := http.NewServeMux()
 	admin := func(h http.Handler) http.Handler { return requireSysAdmin(api, h) }
 
-	mux.Handle("POST /api/v1/apps", admin(handleRegisterApp(application)))
-	mux.Handle("GET /api/v1/apps", admin(handleListApps(application)))
-	mux.Handle("GET /api/v1/apps/", admin(handleGetApp(application)))
-	mux.Handle("PUT /api/v1/apps/", admin(handleUpdateApp(application)))
-	mux.Handle("DELETE /api/v1/apps/", admin(handleDeleteApp(application)))
-	mux.Handle("POST /actions", handleForwardAction(application))
+	mux.Handle("/api/v1/apps", admin(handleAppsCollection(application)))
+	mux.Handle("/api/v1/apps/", admin(handleAppResource(application)))
+	mux.Handle("/actions", methodOnly(http.MethodPost, handleForwardAction(application)))
 
 	return mux
 }
 ```
 
-Note: `http.ServeMux` gained method+path routing in Go 1.22. If using Go 1.21, replace `"POST /api/v1/apps"` patterns with `"/api/v1/apps"` and dispatch on `r.Method` inside each handler.
+`methodOnly` lives in `middleware.go` and keeps route method checks compatible with Go 1.21:
 
-- [ ] **Step 5: Run tests**
+```go
+func methodOnly(method string, next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != method {
+			w.Header().Set("Allow", method)
+			writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+```
+
+- [ ] **Step 5: Add structured admin outcome events**
+
+Use `defer recordOutcome(...)` in each admin handler after initializing `started := time.Now()`, `status`, and a fields map. Include:
+- `app_id` when available
+- `target_user_id` when available
+- `route_count`, `team_allowlist_count`, `channel_allowlist_count` for writes
+- `error_class` on failures, using stable categories such as `invalid_request_body`, `invalid_secret_encoding`, `domain_error`, `not_found`
+
+Do not include `secret`, `sig`, `signature`, raw request bodies, or app payloads in the event fields.
+
+Keep `TestRegisterApp_LogsOutcomeWithoutSecrets` red until the admin handlers emit `admin_register_app`, `app_id`, `target_user_id`, and `status` without the submitted base64 secret or any `secret` / `sig` field names.
+
+- [ ] **Step 6: Run tests**
 
 ```bash
 cd server && go test ./ports/http/... -run "TestRegisterApp|TestGetApp" -v
@@ -2608,7 +2874,7 @@ cd server && go test ./ports/http/... -run "TestRegisterApp|TestGetApp" -v
 
 Expected: all pass.
 
-- [ ] **Step 6: Commit**
+- [ ] **Step 7: Commit**
 
 ```bash
 git add server/ports/http/router.go server/ports/http/middleware.go \
@@ -2733,6 +2999,39 @@ func TestForwardAction_BadSignature(t *testing.T) {
 	router.ServeHTTP(w, req)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
+
+func TestForwardAction_LogsOutcomeWithoutSecrets(t *testing.T) {
+	var logs bytes.Buffer
+	previous := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(&logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(previous) })
+
+	api := &plugintest.API{}
+	api.On("GetUser", mock.Anything).Return(nil, nil).Maybe()
+	api.On("PublishWebSocketEvent", mock.Anything, mock.Anything, mock.Anything).Maybe()
+
+	application := buildApp(t, api)
+	secret := []byte("correct-secret")
+	require.NoError(t, application.Commands.RegisterApp.Handle(context.Background(), app.RegisterAppCommand{
+		AppID: "app1", Secret: secret, AllowedRoutes: []string{"r"},
+		Enabled: true, TargetUserID: "target-user",
+	}))
+
+	router := httpport.NewRouter(application, api)
+	req := httptest.NewRequest(http.MethodPost, "/actions", bytes.NewReader(buildActionBody("app1", secret, "r")))
+	w := httptest.NewRecorder()
+	router.ServeHTTP(w, req)
+	require.Equal(t, http.StatusOK, w.Code)
+
+	logLine := logs.String()
+	assert.Contains(t, logLine, "action_ingress")
+	assert.Contains(t, logLine, "app1")
+	assert.Contains(t, logLine, "env-http-test")
+	assert.Contains(t, logLine, "target-user")
+	assert.NotContains(t, logLine, "correct-secret")
+	assert.NotContains(t, logLine, `"secret"`)
+	assert.NotContains(t, logLine, `"sig"`)
+}
 ```
 
 - [ ] **Step 2: Create server/ports/http/actions.go**
@@ -2761,17 +3060,36 @@ type mattermostActionBody struct {
 
 func handleForwardAction(application app.Application) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		started := time.Now()
+		status := http.StatusOK
+		fields := map[string]interface{}{}
+		defer func() {
+			recordOutcome(r, "action_ingress", status, started, fields)
+		}()
+
 		var body mattermostActionBody
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			status = http.StatusBadRequest
+			fields["error_class"] = "invalid_request_body"
 			writeError(w, http.StatusBadRequest, "invalid request body")
 			return
 		}
 
 		env, err := domain.ParseEnvelope(body.Context)
 		if err != nil {
+			status = http.StatusBadRequest
+			fields["error_class"] = "invalid_envelope"
 			writeError(w, http.StatusBadRequest, "invalid envelope in context")
 			return
 		}
+		fields["app_id"] = env.AppID
+		fields["route"] = env.Route
+		fields["envelope_id"] = env.EnvelopeID
+		fields["target_user_id"] = env.TargetUserID
+		fields["team_id"] = body.TeamID
+		fields["channel_id"] = body.ChannelID
+		fields["post_id"] = body.PostID
+		fields["click_user_id"] = body.UserID
 
 		cmd := app.ForwardActionCommand{
 			Request: &domain.ActionRequest{
@@ -2786,12 +3104,36 @@ func handleForwardAction(application app.Application) http.HandlerFunc {
 		}
 
 		if err := application.Commands.ForwardAction.Handle(r.Context(), cmd); err != nil {
-			status := domainErrToStatus(err)
+			status = domainErrToStatus(err)
+			fields["error_class"] = domainErrClass(err)
 			writeError(w, status, err.Error())
 			return
 		}
 
 		w.WriteHeader(http.StatusOK)
+	}
+}
+
+func domainErrClass(err error) string {
+	switch {
+	case errors.Is(err, domain.ErrSignatureInvalid):
+		return "signature_invalid"
+	case errors.Is(err, domain.ErrExpired):
+		return "expired"
+	case errors.Is(err, domain.ErrReplayed):
+		return "replayed"
+	case errors.Is(err, domain.ErrNotFound):
+		return "not_found"
+	case errors.Is(err, domain.ErrAppDisabled):
+		return "app_disabled"
+	case errors.Is(err, domain.ErrRouteNotAllowed):
+		return "route_not_allowed"
+	case errors.Is(err, domain.ErrTeamNotAllowed):
+		return "team_not_allowed"
+	case errors.Is(err, domain.ErrChannelNotAllowed):
+		return "channel_not_allowed"
+	default:
+		return "internal_error"
 	}
 }
 
@@ -2813,7 +3155,25 @@ func domainErrToStatus(err error) int {
 }
 ```
 
-- [ ] **Step 3: Run all HTTP tests**
+- [ ] **Step 3: Confirm action observability fields**
+
+Before committing, confirm the action ingress structured event has the high-cardinality debug fields needed for production triage:
+
+- `app_id`
+- `route`
+- `envelope_id`
+- `target_user_id`
+- `team_id`
+- `channel_id`
+- `post_id`
+- `click_user_id`
+- `status`
+- `error_class`
+- `duration_ms`
+
+It must not include `secret`, `sig`, `signature`, raw request bodies, or raw app payloads.
+
+- [ ] **Step 4: Run all HTTP tests**
 
 ```bash
 cd server && go test ./ports/http/... -v
@@ -2821,7 +3181,7 @@ cd server && go test ./ports/http/... -v
 
 Expected: all pass.
 
-- [ ] **Step 4: Commit**
+- [ ] **Step 5: Commit**
 
 ```bash
 git add server/ports/http/actions.go server/ports/http/actions_test.go
@@ -2939,7 +3299,7 @@ git commit -m "feat: plugin lifecycle — composition root wiring all layers"
 //   MM_TOKEN      - Personal access token of an admin user (for registration)
 //   TARGET_TOKEN  - Personal access token of the target user (for WebSocket)
 //   APP_ID        - App ID to register (e.g. "my-app")
-//   APP_SECRET    - Hex or base64 secret to register
+//   APP_SECRET    - Base64-encoded HMAC secret to register
 package main
 
 import (
@@ -2956,6 +3316,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mattermost/mattermost-server/v6/model"
 )
 
 const pluginID = "com.yountlabs.socket-mode"
@@ -2979,13 +3341,26 @@ func main() {
 	}
 	fmt.Printf("App %q registered.\n", appID)
 
-	// Step 2: Build and sign an action envelope
+	// Step 2: Open the WebSocket before posting the action so the event cannot race past us.
+	fmt.Println("Opening target user's WebSocket...")
+	ws, err := model.NewWebSocketClient4(webSocketURL(mmURL), targetToken)
+	if err != nil {
+		log.Fatalf("open websocket: %v", err)
+	}
+	defer ws.Close()
+	ws.Listen()
+	go func() {
+		for range ws.ResponseChannel {
+			// Drain command responses; this sample only cares about events.
+		}
+	}()
+
+	// Step 3: Build and sign an action envelope
 	fmt.Println("Building and signing envelope...")
 	env := buildEnvelope(appID, "example.route", secret)
-	envJSON, _ := json.MarshalIndent(env, "", "  ")
-	fmt.Printf("Envelope:\n%s\n", envJSON)
+	fmt.Printf("Envelope %q signed for route %q.\n", env.EnvelopeID, env.Route)
 
-	// Step 3: POST to action ingress (simulates Mattermost calling the plugin)
+	// Step 4: POST to action ingress (simulates Mattermost calling the plugin)
 	fmt.Println("Posting action to plugin...")
 	actionBody := map[string]interface{}{
 		"user_id": "example-user", "user_name": "alice",
@@ -2995,9 +3370,16 @@ func main() {
 	if err := postAction(mmURL, actionBody); err != nil {
 		log.Fatalf("post action: %v", err)
 	}
-	fmt.Println("Action posted. The target user's WebSocket session should receive the event.")
-	fmt.Printf("Connect as target user with token %s and listen for:\n", targetToken)
-	fmt.Printf("  custom_%s_socket_mode_envelope\n", pluginID)
+
+	// Step 5: Receive the forwarded WebSocket event.
+	expectedEvent := "custom_" + pluginID + "_socket_mode_envelope"
+	fmt.Printf("Waiting for %s...\n", expectedEvent)
+	event, err := waitForEvent(ws, expectedEvent, 15*time.Second)
+	if err != nil {
+		log.Fatalf("wait for websocket event: %v", err)
+	}
+	eventJSON, _ := json.MarshalIndent(event.GetData(), "", "  ")
+	fmt.Printf("Received %s:\n%s\n", event.EventType(), eventJSON)
 }
 
 type envelope struct {
@@ -3060,7 +3442,41 @@ func sha256Hex(data []byte) string {
 	return fmt.Sprintf("%x", sum)
 }
 
+func webSocketURL(mmURL string) string {
+	mmURL = strings.TrimRight(mmURL, "/")
+	switch {
+	case strings.HasPrefix(mmURL, "https://"):
+		return "wss://" + strings.TrimPrefix(mmURL, "https://")
+	case strings.HasPrefix(mmURL, "http://"):
+		return "ws://" + strings.TrimPrefix(mmURL, "http://")
+	default:
+		return mmURL
+	}
+}
+
+func waitForEvent(ws *model.WebSocketClient, eventType string, timeout time.Duration) (*model.WebSocketEvent, error) {
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
+
+	for {
+		select {
+		case event, ok := <-ws.EventChannel:
+			if !ok {
+				return nil, fmt.Errorf("websocket event channel closed: %v", ws.ListenError)
+			}
+			if event.EventType() == eventType {
+				return event, nil
+			}
+		case <-ws.PingTimeoutChannel:
+			return nil, fmt.Errorf("websocket ping timeout")
+		case <-timer.C:
+			return nil, fmt.Errorf("timed out waiting for %s", eventType)
+		}
+	}
+}
+
 func registerApp(mmURL, token, appID, secretB64 string) error {
+	mmURL = strings.TrimRight(mmURL, "/")
 	body, _ := json.Marshal(map[string]interface{}{
 		"app_id": appID, "display_name": appID, "enabled": true,
 		"target_user_id": mustEnv("TARGET_USER_ID"),
@@ -3084,6 +3500,7 @@ func registerApp(mmURL, token, appID, secretB64 string) error {
 }
 
 func postAction(mmURL string, body interface{}) error {
+	mmURL = strings.TrimRight(mmURL, "/")
 	data, _ := json.Marshal(body)
 	req, _ := http.NewRequest(http.MethodPost,
 		mmURL+"/plugins/"+pluginID+"/actions",
@@ -3120,7 +3537,7 @@ cd examples/client && go build .
 
 ```bash
 git add examples/client/main.go
-git commit -m "feat: Go sample client demonstrating registration, signing, and action dispatch"
+git commit -m "feat: Go sample client demonstrating registration, signing, dispatch, and WebSocket receipt"
 ```
 
 ---
@@ -3149,19 +3566,56 @@ Expected: no output.
 cd examples/client && go build .
 ```
 
-- [ ] **Step 4: Verify acceptance criteria against the spec**
+- [ ] **Step 4: Run release packaging check**
+
+```bash
+make dist
+test -s com.yountlabs.socket-mode-1.0.0.tar.gz
+test -s com.yountlabs.socket-mode-1.0.0.tar.gz.sha256
+tar -tzf com.yountlabs.socket-mode-1.0.0.tar.gz | sort
+shasum -a 256 -c com.yountlabs.socket-mode-1.0.0.tar.gz.sha256
+```
+
+Expected: archive contains `plugin.json`, `server/dist/plugin-linux-amd64`, and `server/dist/plugin-linux-arm64`; checksum verification passes.
+
+- [ ] **Step 5: Manual live smoke test before release**
+
+Install the release bundle on a self-hosted Mattermost instance and run:
+
+```bash
+cd examples/client && \
+  MM_URL="$MM_URL" \
+  MM_TOKEN="$MM_TOKEN" \
+  TARGET_TOKEN="$TARGET_TOKEN" \
+  TARGET_USER_ID="$TARGET_USER_ID" \
+  APP_ID="example-app" \
+  APP_SECRET="$APP_SECRET" \
+  ./client
+```
+
+Expected: the sample client prints `Received custom_com.yountlabs.socket-mode_socket_mode_envelope` and exits successfully.
+
+If no Mattermost instance is available in the implementation environment, do not mark the release-ready acceptance gate complete. Record the missing environment as a skipped manual E2E check in the PR or handoff notes.
+
+- [ ] **Step 6: Verify acceptance criteria against the spec**
 
 Manually confirm:
-- `domain.ValidateEnvelope` rejects wrong protocol, bad sig, expired, replayed, route not allowed — covered by `sign_test.go`
-- `ForwardAction` rejects disabled apps, team/channel not allowed — covered by `forward_action_test.go`
+- `domain.ValidateEnvelope` rejects wrong protocol, bad sig, expired, not-yet-valid, wrong target user, non-null Level 2 reserved fields, and route not allowed — covered by `sign_test.go`
+- `ForwardAction` rejects disabled apps, replayed envelopes, team/channel not allowed, and publisher failures — covered by `forward_action_test.go`
 - `GET /api/v1/apps/{id}` response never includes secret field — covered by `TestGetApp_SecretOmitted`
 - Admin routes return `403` for non-admin users — covered by `TestRegisterApp_AdminOnly`
 - `/actions` returns `400` for bad signature — covered by `TestForwardAction_BadSignature`
+- HTTP admin and action handlers emit structured outcome events without secrets, signatures, raw bodies, or payloads — covered by `TestRegisterApp_LogsOutcomeWithoutSecrets` and `TestForwardAction_LogsOutcomeWithoutSecrets`
+- `make dist` emits a release archive and `.sha256` checksum — covered by Step 4
+- `examples/client` can receive the Level 1 WebSocket event during live smoke testing — covered by Step 5
 
-- [ ] **Step 5: Final commit**
+- [ ] **Step 7: Final commit**
+
+Check status first and stage only intended source, docs, and config files:
 
 ```bash
-git add .
+git status --short
+git add .gitignore go.mod go.sum plugin.json Makefile server examples/client/main.go
 git commit -m "chore: final wiring, vet clean, all acceptance criteria covered"
 ```
 
@@ -3176,7 +3630,7 @@ git commit -m "chore: final wiring, vet clean, all acceptance criteria covered"
 | §3.1 App type + unexported fields + mutation methods | Task 2 |
 | §3.2 AppRepository interface | Task 2 (`domain/app.go`) |
 | §3.3 Envelope + ParseEnvelope | Task 3 (`domain/types.go`) |
-| §3.4 ValidateEnvelope + canonical string | Task 3 (`domain/sign.go`) |
+| §3.4 ValidateEnvelope + canonical string + Level 2 reserved-field rejection | Task 3 (`domain/sign.go`, `sign_test.go`) |
 | §3.5 ActionRequest | Task 3 (`domain/types.go`) |
 | §3.6 ActionEvent + MattermostActionContext | Task 3 (`domain/types.go`) |
 | §3.7 ReplayCache interface | Task 3 (`domain/types.go`) |
@@ -3190,9 +3644,17 @@ git commit -m "chore: final wiring, vet clean, all acceptance criteria covered"
 | §6.2 Replay cache + sweep goroutine | Task 9 |
 | §7 Plugin lifecycle composition root | Task 13 |
 | §8 Testing tiers | Tasks 2-12 |
-| §9 Makefile + plugin.json | Task 1 |
-| §10 Sample client | Task 14 |
-| §12 Security: no secrets logged, constant-time sig | Task 3 (`hmac.Equal`) |
+| §9 Makefile + plugin.json + checksums | Tasks 1, 15 |
+| §10 Sample client receives WebSocket event | Tasks 14, 15 |
+| §12 Security: no secrets logged, constant-time sig | Tasks 3, 11, 12 (`hmac.Equal`, structured-log tests) |
 | §13 Acceptance criteria | Task 15 |
 
-**No gaps found.**
+**Review finding coverage:**
+
+- Go 1.21 router compatibility: Task 11 uses path registrations plus method dispatch.
+- Level 2 reserved-field fail-closed behavior: Task 3 parses and rejects non-null reserved fields.
+- Sample client WebSocket receive path: Task 14 opens a WebSocket and waits for the custom event; Task 15 makes live receipt a release gate.
+- Secret omission: Task 6 removes `Secret` from `AppView`, adds JSON tags, and tests the serialized shape; Task 11 tests the HTTP response keys.
+- Target user invariant: Tasks 2, 5, and 11 reject missing `TargetUserID`.
+- Observability: Tasks 11 and 12 emit structured, non-secret outcome events.
+- Release artifact hygiene: Tasks 1 and 15 generate and verify checksums, ignore generated artifacts, and avoid blanket staging.
