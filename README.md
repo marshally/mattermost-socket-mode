@@ -30,3 +30,10 @@ Level 1 Action Socket Mode:
    API.
 
 See [docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md](docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md) for the full specification.
+
+## Self-Hosted Install Notes
+
+Initial releases are distributed as Mattermost plugin `.tar.gz` bundles attached to GitHub Releases.
+Self-hosted admins must enable plugin uploads before using **System Console -> Plugin Management -> Upload Plugin** or install the bundle with `mmctl plugin add`.
+
+When `RequirePluginSignature` is enabled, Mattermost blocks custom plugin uploads. In that mode, use a signed internal distribution path or disable the signature requirement before installing this plugin.

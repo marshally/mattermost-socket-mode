@@ -556,6 +556,8 @@ The Go sample client serves as a local smoke test. It requires a live Mattermost
 
 **Distribution:** GitHub Releases. Admins install via **System Console → Plugin Management → Upload Plugin** or `mmctl plugin add`.
 
+**Self-hosted prerequisites:** Mattermost custom plugin uploads are disabled by default. Admins must enable plugin uploads before installing the release bundle through the System Console or `mmctl`. If `RequirePluginSignature` is enabled, Mattermost blocks custom plugin uploads; operators must use a signed internal distribution path or disable the signature requirement before installation.
+
 **Versioning:** semver. `plugin.json` version and git tag must match.
 
 **No Marketplace submission** for initial release.
