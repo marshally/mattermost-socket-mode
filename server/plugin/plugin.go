@@ -20,6 +20,10 @@ type Plugin struct {
 }
 
 func (p *Plugin) OnActivate() error {
+	if p.replayCache != nil {
+		p.replayCache.Stop()
+	}
+
 	repo := kvstore.NewAppRepository(p.API)
 	rc := replay.NewReplayCache()
 	pub := wsport.NewPublisher(p.API)
@@ -42,6 +46,10 @@ func (p *Plugin) OnActivate() error {
 }
 
 func (p *Plugin) ServeHTTP(_ *mattermostplugin.Context, w http.ResponseWriter, r *http.Request) {
+	if p.handler == nil {
+		http.Error(w, "plugin is not active", http.StatusServiceUnavailable)
+		return
+	}
 	p.handler.ServeHTTP(w, r)
 }
 
@@ -49,5 +57,7 @@ func (p *Plugin) OnDeactivate() error {
 	if p.replayCache != nil {
 		p.replayCache.Stop()
 	}
+	p.replayCache = nil
+	p.handler = nil
 	return nil
 }
