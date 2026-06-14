@@ -5,13 +5,17 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"strings"
 
 	"github.com/mattermost/mattermost-server/v6/plugin"
 
 	"github.com/yountlabs/mattermost-socket-mode/server/domain"
 )
 
-const IndexKey = "_apps_index_"
+const (
+	appKeyPrefix   = "app_"
+	kvListPageSize = 100
+)
 
 type storedApp struct {
 	AppID               string   `json:"app_id"`
@@ -97,7 +101,7 @@ func (r *AppRepository) Save(_ context.Context, app *domain.App) error {
 	if appErr := r.api.KVSet(appKey(app.AppID()), raw); appErr != nil {
 		return appErr
 	}
-	return r.updateIndex(app.AppID(), true)
+	return nil
 }
 
 func (r *AppRepository) Delete(ctx context.Context, appID string) error {
@@ -107,75 +111,33 @@ func (r *AppRepository) Delete(ctx context.Context, appID string) error {
 	if appErr := r.api.KVDelete(appKey(appID)); appErr != nil {
 		return appErr
 	}
-	return r.updateIndex(appID, false)
-}
-
-func (r *AppRepository) List(ctx context.Context) ([]*domain.App, error) {
-	ids, err := r.readIndex()
-	if err != nil {
-		return nil, err
-	}
-
-	apps := make([]*domain.App, 0, len(ids))
-	for _, id := range ids {
-		app, err := r.Get(ctx, id)
-		if err != nil {
-			return nil, fmt.Errorf("get indexed app %q: %w", id, err)
-		}
-		apps = append(apps, app)
-	}
-	return apps, nil
-}
-
-func (r *AppRepository) readIndex() ([]string, error) {
-	raw, appErr := r.api.KVGet(IndexKey)
-	if appErr != nil {
-		return nil, appErr
-	}
-	if raw == nil {
-		return []string{}, nil
-	}
-
-	var ids []string
-	if err := json.Unmarshal(raw, &ids); err != nil {
-		return nil, fmt.Errorf("unmarshal app index: %w", err)
-	}
-	return ids, nil
-}
-
-func (r *AppRepository) updateIndex(appID string, add bool) error {
-	ids, err := r.readIndex()
-	if err != nil {
-		return err
-	}
-
-	if add {
-		for _, id := range ids {
-			if id == appID {
-				return nil
-			}
-		}
-		ids = append(ids, appID)
-	} else {
-		filtered := ids[:0]
-		for _, id := range ids {
-			if id != appID {
-				filtered = append(filtered, id)
-			}
-		}
-		ids = filtered
-	}
-
-	raw, err := json.Marshal(ids)
-	if err != nil {
-		return fmt.Errorf("marshal app index: %w", err)
-	}
-	if appErr := r.api.KVSet(IndexKey, raw); appErr != nil {
-		return appErr
-	}
 	return nil
 }
 
+func (r *AppRepository) List(ctx context.Context) ([]*domain.App, error) {
+	var apps []*domain.App
+	for page := 0; ; page++ {
+		keys, appErr := r.api.KVList(page, kvListPageSize)
+		if appErr != nil {
+			return nil, appErr
+		}
+		if len(keys) == 0 {
+			return apps, nil
+		}
+		for _, key := range keys {
+			if !strings.HasPrefix(key, appKeyPrefix) {
+				continue
+			}
+			appID := strings.TrimPrefix(key, appKeyPrefix)
+			app, err := r.Get(ctx, appID)
+			if err != nil {
+				return nil, fmt.Errorf("get listed app %q: %w", key, err)
+			}
+			apps = append(apps, app)
+		}
+	}
+}
+
 func appKey(appID string) string {
-	return "app_" + appID
+	return appKeyPrefix + appID
 }
