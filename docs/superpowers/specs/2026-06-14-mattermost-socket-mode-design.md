@@ -316,8 +316,8 @@ Defined in `domain/`, implemented in `adapters/replay/`.
 
 ```go
 type ReplayCache interface {
-    Seen(ctx context.Context, envelopeID string) (bool, error)
-    Mark(ctx context.Context, envelopeID string, expiry time.Time) error
+    Seen(ctx context.Context, appID, envelopeID string) (bool, error)
+    Mark(ctx context.Context, appID, envelopeID string, expiry time.Time) error
 }
 ```
 
@@ -381,8 +381,8 @@ Execution sequence:
 3. `domain.ValidateEnvelope(request.Envelope, app, time.Now())` — returns domain error on failure
 4. Check `request.TeamID` against `app.AllowedTeamIDs()` when configured
 5. Check `request.ChannelID` against `app.AllowedChannelIDs()` when configured
-6. `replay.Seen(envelopeID)` — returns `ErrReplayed` if true
-7. `replay.Mark(envelopeID, request.Envelope.ExpiresAt)` — records the ID
+6. `replay.Seen(request.Envelope.AppID, request.Envelope.EnvelopeID)` — returns `ErrReplayed` if true
+7. `replay.Mark(request.Envelope.AppID, request.Envelope.EnvelopeID, request.Envelope.ExpiresAt)` — records the accepted pair
 8. Construct `domain.ActionEvent` with the safe envelope fields and `MattermostActionContext`
 9. `publisher.Publish(ctx, app.TargetUserID(), event)` — delivers the event
 
@@ -469,7 +469,7 @@ Implements `domain.AppRepository`. Keys: `app_<appID>`. Values: JSON-marshaled `
 
 ### 6.2 `adapters/replay/` — In-memory replay cache
 
-Implements `domain.ReplayCache`. A `sync.Mutex`-guarded `map[string]time.Time` of `envelopeID → expiry`. A background goroutine sweeps expired entries every 60 seconds. The goroutine is started in `OnActivate` and stopped via context cancel in `OnDeactivate`.
+Implements `domain.ReplayCache`. A `sync.Mutex`-guarded `map[replayKey]time.Time` of `(appID, envelopeID) → expiry`. A background goroutine sweeps expired entries every 60 seconds. The goroutine is started in `OnActivate` and stopped via context cancel in `OnDeactivate`.
 
 **Known limitation:** the replay cache is per-plugin-instance. Mattermost HA deployments running multiple plugin instances do not share replay state. Replay protection holds within a single instance; cross-instance deduplication is out of scope for Level 1.
 
@@ -536,7 +536,7 @@ No webapp bundle — this plugin has no frontend.
 
 ### Tier 2 — Integration tests (`adapters/` and `ports/`)
 
-`adapters/replay` — tests the sweep goroutine with a short sweep interval; verifies expired entries are evicted and unexpired entries survive.
+`adapters/replay` — tests the sweep goroutine with a short sweep interval; verifies expired entries are evicted, unexpired entries survive, and identical envelope IDs are independent across different app IDs.
 
 `adapters/kvstore` — tested using `plugintest.API` from the Mattermost plugin SDK (in-memory KV store). Covers serialization round-trips including the `Secret` base64 encoding.
 
