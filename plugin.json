@@ -1,0 +1,13 @@
+{
+  "id": "com.yountlabs.socket-mode",
+  "name": "Socket Mode",
+  "description": "Forwards Mattermost interactive actions to apps via WebSocket.",
+  "version": "1.0.0",
+  "min_server_version": "7.0.0",
+  "server": {
+    "executables": {
+      "linux-amd64": "server/dist/plugin-linux-amd64",
+      "linux-arm64": "server/dist/plugin-linux-arm64"
+    }
+  }
+}
