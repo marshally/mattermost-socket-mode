@@ -32,6 +32,35 @@ func TestValidateEnvelope_WrongProtocol(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrSignatureInvalid)
 }
 
+func TestValidateEnvelope_AppIDMismatch(t *testing.T) {
+	app1 := mustNewApp(t)
+	app2, err := domain.NewApp(domain.AppConfig{
+		AppID:         "app2",
+		TargetUserID:  app1.TargetUserID(),
+		Secret:        []byte("secret"),
+		AllowedRoutes: []string{"route"},
+	})
+	require.NoError(t, err)
+	now := time.Unix(1781370000, 0)
+	env := buildSignedEnvelope(t, app1, now, "route")
+
+	err = domain.ValidateEnvelope(env, app2, now)
+
+	require.ErrorIs(t, err, domain.ErrSignatureInvalid)
+}
+
+func TestValidateEnvelope_TargetUserMismatch(t *testing.T) {
+	app := mustNewApp(t)
+	now := time.Unix(1781370000, 0)
+	env := buildSignedEnvelope(t, app, now, "route")
+	env.TargetUserID = "other-user"
+	env.Sig = domain.ComputeSig([]byte("secret"), env)
+
+	err := domain.ValidateEnvelope(env, app, now)
+
+	require.ErrorIs(t, err, domain.ErrSignatureInvalid)
+}
+
 func TestValidateEnvelope_Expired(t *testing.T) {
 	app := mustNewApp(t)
 	now := time.Unix(1781370000, 0)
@@ -61,6 +90,29 @@ func TestValidateEnvelope_BadSignature(t *testing.T) {
 	err := domain.ValidateEnvelope(env, app, now)
 
 	require.ErrorIs(t, err, domain.ErrSignatureInvalid)
+}
+
+func TestValidateEnvelope_MalformedSignature(t *testing.T) {
+	app := mustNewApp(t)
+	now := time.Unix(1781370000, 0)
+
+	for _, tc := range []struct {
+		name string
+		sig  string
+	}{
+		{name: "not hex", sig: "not-hex"},
+		{name: "too short", sig: "abcd"},
+		{name: "too long", sig: domain.ComputeSig([]byte("secret"), buildSignedEnvelope(t, app, now, "route")) + "00"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := buildSignedEnvelope(t, app, now, "route")
+			env.Sig = tc.sig
+
+			err := domain.ValidateEnvelope(env, app, now)
+
+			require.ErrorIs(t, err, domain.ErrSignatureInvalid)
+		})
+	}
 }
 
 func TestValidateEnvelope_RouteNotAllowed(t *testing.T) {
@@ -102,14 +154,27 @@ func TestValidateEnvelope_ExpectsResponseTrue(t *testing.T) {
 func TestValidateEnvelope_RejectsLevel2ReservedFields(t *testing.T) {
 	app := mustNewApp(t)
 	now := time.Unix(1781370000, 0)
-	env := buildSignedEnvelope(t, app, now, "route")
-	env.ReservedFields = map[string]json.RawMessage{
-		"reply_to": json.RawMessage(`"abc"`),
+
+	for _, field := range []string{
+		"reply_to",
+		"deadline_ms",
+		"request_method",
+		"request_path",
+		"request_headers",
+		"request_body_sha256",
+		"response_mode",
+	} {
+		t.Run(field, func(t *testing.T) {
+			env := buildSignedEnvelope(t, app, now, "route")
+			env.ReservedFields = map[string]json.RawMessage{
+				field: json.RawMessage(`"reserved"`),
+			}
+
+			err := domain.ValidateEnvelope(env, app, now)
+
+			require.ErrorIs(t, err, domain.ErrSignatureInvalid)
+		})
 	}
-
-	err := domain.ValidateEnvelope(env, app, now)
-
-	require.ErrorIs(t, err, domain.ErrSignatureInvalid)
 }
 
 func TestParseEnvelope_RoundTrip(t *testing.T) {
@@ -137,8 +202,10 @@ func TestParseEnvelope_RoundTrip(t *testing.T) {
 	assert.Equal(t, "route", env.Route)
 	assert.Equal(t, "eid", env.EnvelopeID)
 	assert.Equal(t, "target-user", env.TargetUserID)
-	assert.Equal(t, time.Unix(1781370000, 0), env.IssuedAt)
-	assert.Equal(t, time.Unix(1781370300, 0), env.ExpiresAt)
+	assert.Equal(t, time.Unix(1781370000, 0).UTC(), env.IssuedAt)
+	assert.Equal(t, time.Unix(1781370300, 0).UTC(), env.ExpiresAt)
+	assert.Equal(t, time.UTC, env.IssuedAt.Location())
+	assert.Equal(t, time.UTC, env.ExpiresAt.Location())
 	assert.False(t, env.ExpectsResponse)
 	assert.JSONEq(t, `{"key":"value"}`, string(env.Payload))
 	assert.Equal(t, "abc", env.PayloadSHA256)

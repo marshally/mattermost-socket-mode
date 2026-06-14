@@ -22,9 +22,13 @@ func SHA256Hex(data []byte) string {
 
 // ComputeSig signs env's canonical string with secret using HMAC-SHA256.
 func ComputeSig(secret []byte, env *Envelope) string {
+	return hex.EncodeToString(computeMAC(secret, env))
+}
+
+func computeMAC(secret []byte, env *Envelope) []byte {
 	mac := hmac.New(sha256.New, secret)
 	mac.Write([]byte(canonicalString(env)))
-	return hex.EncodeToString(mac.Sum(nil))
+	return mac.Sum(nil)
 }
 
 func canonicalString(env *Envelope) string {
@@ -46,6 +50,9 @@ func ValidateEnvelope(env *Envelope, app *App, now time.Time) error {
 	if env.Protocol != envelopeProtocol || env.Version != envelopeVersion {
 		return ErrSignatureInvalid
 	}
+	if env.AppID != app.AppID() {
+		return ErrSignatureInvalid
+	}
 	if !routeAllowed(env.Route, app.AllowedRoutes()) {
 		return ErrRouteNotAllowed
 	}
@@ -65,8 +72,12 @@ func ValidateEnvelope(env *Envelope, app *App, now time.Time) error {
 		return ErrSignatureInvalid
 	}
 
-	expected := ComputeSig(app.secret, env)
-	if !hmac.Equal([]byte(expected), []byte(env.Sig)) {
+	got, err := hex.DecodeString(env.Sig)
+	if err != nil || len(got) != sha256.Size {
+		return ErrSignatureInvalid
+	}
+	expected := computeMAC(app.secret, env)
+	if !hmac.Equal(got, expected) {
 		return ErrSignatureInvalid
 	}
 	return nil
