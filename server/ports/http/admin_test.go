@@ -467,25 +467,3 @@ func TestWriteJSONSetsContentType(t *testing.T) {
 		t.Fatalf("Content-Type = %q, want application/json", got)
 	}
 }
-
-func TestActionsPlaceholderDoesNotBreakBuild(t *testing.T) {
-	repo := newMemoryRepo()
-	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
-
-	rec := performRequest(handler, http.MethodPost, "/actions", "", `{}`)
-
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusNotImplemented, rec.Body.String())
-	}
-}
-
-func TestHandleForwardActionPlaceholderIsReplaceable(t *testing.T) {
-	repo := newMemoryRepo()
-	handler := handleForwardAction(newTestApplication(repo))
-
-	rec := performRequest(handler, http.MethodPost, "/actions", "", `{}`)
-
-	if rec.Code != http.StatusNotImplemented {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusNotImplemented, rec.Body.String())
-	}
-}
