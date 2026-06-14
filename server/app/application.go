@@ -51,7 +51,3 @@ type ListAppsHandler interface {
 type WebSocketPublisher interface {
 	Publish(ctx context.Context, userID string, event *domain.ActionEvent) error
 }
-
-// Placeholder use-case contracts keep the app scaffold compiling until the
-// concrete command/query handlers define their real payloads.
-type ForwardActionCommand struct{}
