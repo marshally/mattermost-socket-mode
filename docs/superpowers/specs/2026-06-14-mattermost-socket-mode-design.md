@@ -228,7 +228,24 @@ Level 1 reserves these fields for Level 2: `reply_to`, `deadline_ms`, `request_m
 
 Returns a typed domain error on any failure. Callers use error identity (`errors.Is`) to determine HTTP status.
 
-### 3.5 `domain.ActionEvent`
+### 3.5 `domain.ActionRequest`
+
+The value passed into `ForwardAction` after the HTTP port parses the Mattermost interactive action request. It contains the signed envelope plus Mattermost request metadata needed for allowlist checks and the downstream WebSocket payload.
+
+```go
+type ActionRequest struct {
+    Envelope  *Envelope
+    TeamID    string
+    ChannelID string
+    PostID    string
+    UserID    string
+    UserName  string
+}
+```
+
+The HTTP port maps Mattermost's action request fields into this type. `TeamID` and `ChannelID` are validated against the app registration allowlists when those allowlists are non-empty.
+
+### 3.6 `domain.ActionEvent`
 
 The value passed to `app.WebSocketPublisher.Publish`. Contains the envelope fields that are safe to deliver to the app — excludes `Sig` (internal validation artifact) and any fields derivable from app registration.
 
@@ -243,10 +260,46 @@ The value passed to `app.WebSocketPublisher.Publish`. Contains the envelope fiel
 | `ExpectsResponse` | `bool` |
 | `Payload` | `json.RawMessage` |
 | `PayloadSHA256` | `string` |
+| `Mattermost` | `MattermostActionContext` |
 
-`ForwardAction` constructs an `ActionEvent` from a validated `Envelope` before calling the publisher.
+```go
+type MattermostActionContext struct {
+    TeamID    string
+    ChannelID string
+    PostID    string
+    UserID    string
+    UserName  string
+}
+```
 
-### 3.6 `ReplayCache` interface
+`ForwardAction` constructs an `ActionEvent` from a validated `ActionRequest` before calling the publisher. The published JSON payload preserves the public wire shape:
+
+```json
+{
+  "protocol": "mattermost.socket_mode",
+  "version": 1,
+  "app_id": "fabro",
+  "route": "chat.answer",
+  "envelope_id": "01J00000000000000000000000",
+  "issued_at": 1781370000,
+  "expires_at": 1781370300,
+  "expects_response": false,
+  "mattermost": {
+    "team_id": "team_id",
+    "channel_id": "channel_id",
+    "post_id": "post_id",
+    "user_id": "clicking_user_id",
+    "user_name": "alice"
+  },
+  "payload": {
+    "run_id": "run_123",
+    "qid": "approve",
+    "kind": "yes"
+  }
+}
+```
+
+### 3.7 `ReplayCache` interface
 
 Defined in `domain/`, implemented in `adapters/replay/`.
 
@@ -257,13 +310,15 @@ type ReplayCache interface {
 }
 ```
 
-### 3.6 Typed domain errors
+### 3.8 Typed domain errors
 
 | Error | Meaning | HTTP mapping |
 |---|---|---|
 | `ErrNotFound` | app ID not registered | 403 (not 404 — avoids app ID enumeration) |
 | `ErrAppDisabled` | app.Enabled == false | 403 |
 | `ErrRouteNotAllowed` | route not in allowlist | 403 |
+| `ErrTeamNotAllowed` | team id is not in configured allowlist | 403 |
+| `ErrChannelNotAllowed` | channel id is not in configured allowlist | 403 |
 | `ErrSignatureInvalid` | HMAC mismatch | 400 |
 | `ErrExpired` | envelope outside time window | 400 |
 | `ErrReplayed` | envelope ID already seen | 400 |
@@ -310,14 +365,17 @@ Each handler receives a `domain.AppRepository` via constructor injection.
 Receives `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublisher`.
 
 Execution sequence:
-1. `repo.Get(appID)` — returns `ErrNotFound` if missing
+1. `repo.Get(request.Envelope.AppID)` — returns `ErrNotFound` if missing
 2. Check `app.Enabled` — returns `ErrAppDisabled` if false
-3. `domain.ValidateEnvelope(env, app, time.Now())` — returns domain error on failure
-4. `replay.Seen(envelopeID)` — returns `ErrReplayed` if true
-5. `replay.Mark(envelopeID, env.ExpiresAt)` — records the ID
-6. `publisher.Publish(ctx, app.TargetUserID, event)` — delivers the event
+3. `domain.ValidateEnvelope(request.Envelope, app, time.Now())` — returns domain error on failure
+4. Check `request.TeamID` against `app.AllowedTeamIDs` when configured
+5. Check `request.ChannelID` against `app.AllowedChannelIDs` when configured
+6. `replay.Seen(envelopeID)` — returns `ErrReplayed` if true
+7. `replay.Mark(envelopeID, request.Envelope.ExpiresAt)` — records the ID
+8. Construct `domain.ActionEvent` with the safe envelope fields and `MattermostActionContext`
+9. `publisher.Publish(ctx, app.TargetUserID, event)` — delivers the event
 
-Steps 4 and 5 are not atomic. The replay cache is defense-in-depth within a single instance; distributed replay deduplication is out of scope.
+Steps 6 and 7 are not atomic. The replay cache is defense-in-depth within a single instance; distributed replay deduplication is out of scope.
 
 ### 4.4 `WebSocketPublisher` port interface
 
@@ -361,7 +419,7 @@ Receives `app.Application`. All admin routes require a valid Mattermost system a
 |---|---|---|
 | `POST` | `/actions` | `ForwardAction` command |
 
-The `/actions` endpoint does not require a Mattermost session — it authenticates via the envelope HMAC signature instead. It parses the raw request body into a `domain.Envelope`, calls `ForwardAction`, and returns the appropriate HTTP status per the domain error mapping in §3.6.
+The `/actions` endpoint does not require a Mattermost session — it authenticates via the envelope HMAC signature instead. It parses the raw request body as a Mattermost interactive action payload, extracts the Socket Mode envelope from `context`, maps the Mattermost team/channel/post/clicking-user fields into `domain.ActionRequest`, calls `ForwardAction`, and returns the appropriate HTTP status per the domain error mapping in §3.8.
 
 ### 5.2 `ports/websocket/` — Mattermost WebSocket publisher
 
@@ -445,7 +503,7 @@ No webapp bundle — this plugin has no frontend.
 
 `domain.NewApp` constructor validation is table-driven: missing `AppID`, empty `Secret`, no `AllowedRoutes`.
 
-`app/` command handlers are tested with hand-written mock implementations of `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublisher`. `ForwardAction` tests cover: happy path, app not found, app disabled, invalid envelope, already replayed, publisher failure.
+`app/` command handlers are tested with hand-written mock implementations of `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublisher`. `ForwardAction` tests cover: happy path, app not found, app disabled, invalid envelope, team not allowed, channel not allowed, already replayed, publisher failure, and published event metadata.
 
 ### Tier 2 — Integration tests (`adapters/` and `ports/`)
 
@@ -524,6 +582,6 @@ Level 2 is purely additive.
 - An admin can register an app id, target user id, secret, and allowed routes.
 - A test interactive button can publish a valid WebSocket event to the target user.
 - Invalid signatures, expired envelopes, replayed envelopes, unknown app ids, disabled app ids, and disallowed routes are rejected.
-- The plugin has unit tests for canonical signing, replay protection, route validation, and WebSocket publish payloads.
+- The plugin has unit tests for canonical signing, replay protection, route validation, team/channel allowlists, and WebSocket publish payloads.
 - A sample client can receive a Level 1 envelope over Mattermost WebSocket.
 - The protocol leaves Level 2 as an additive extension, not a rewrite.
