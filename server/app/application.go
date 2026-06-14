@@ -55,4 +55,3 @@ type WebSocketPublisher interface {
 // Placeholder use-case contracts keep the app scaffold compiling until the
 // concrete command/query handlers define their real payloads.
 type ForwardActionCommand struct{}
-type AppView struct{}
