@@ -8,11 +8,62 @@
 
 ## 1. Overview
 
-This plugin enables self-hosted Mattermost deployments to forward interactive button/menu action payloads to external applications over Mattermost's existing WebSocket infrastructure, without requiring those apps to expose a public HTTP endpoint.
+Mattermost Socket Mode is a generic server plugin that lets self-hosted Mattermost instances deliver selected local interaction requests to private external applications over Mattermost WebSocket events. It is inspired by Slack Socket Mode's deployment property: the application can receive interactive events without exposing a public HTTP callback URL.
 
-The plugin accepts an HMAC-signed action envelope at a single HTTP endpoint, validates it, checks for replay, and publishes the payload to a target Mattermost user's WebSocket session. The receiving app listens on its own Mattermost WebSocket connection and processes the action.
+The first release implements **Level 1: Action Socket Mode** for Mattermost interactive message buttons and menus. The plugin accepts an HMAC-signed action envelope at a single HTTP endpoint, validates it, checks for replay, and publishes the payload to a target Mattermost user's WebSocket session. The receiving app listens on its own Mattermost WebSocket connection and processes the action asynchronously.
 
-Level 2 (HTTP Socket Mode — proxying full HTTP request/response over a persistent connection) is reserved for a future additive release and does not affect this design.
+Level 1 does not proxy arbitrary HTTP traffic, block while waiting for app responses, or emulate every HTTP callback behavior. Level 1 responses to Mattermost are acknowledgements only; the external app does not control the original HTTP response body synchronously.
+
+Level 2, **HTTP Socket Mode**, is reserved for a future additive release. It will generalize Level 1 from asynchronous action events to request/response envelopes without replacing Level 1 envelopes.
+
+### 1.1 Design goals
+
+- Keep private apps private: no public callback URL is required for supported Mattermost actions.
+- Stay generic: the plugin protocol is not tied to Fabro or any other single client.
+- Support self-hosted Mattermost first through manual plugin install from release artifacts.
+- Keep Level 2 HTTP Socket Mode additive by versioning envelopes from the start.
+
+### 1.2 Non-goals
+
+- No public Mattermost Marketplace submission is required for the initial release.
+- No Mattermost Cloud support is promised. The target is self-hosted Mattermost where admins can install custom plugins.
+- No Fabro-specific protocol fields. Fabro can be a client, but the plugin must remain generic.
+- No arbitrary HTTP request/response tunneling in Level 1.
+- No remote proxy, tunnel, or hosted relay service.
+
+### 1.3 Protocol levels
+
+Level 1 handles Mattermost interactive message action requests:
+
+1. An external app posts a Mattermost message containing an interactive action.
+2. The action `integration.url` points to the plugin route: `/plugins/<plugin_id>/actions`.
+3. The action context contains a signed Socket Mode envelope.
+4. Mattermost calls the plugin route when the user clicks the action.
+5. The plugin validates the app registration, signature, expiry, replay token, and envelope shape.
+6. The plugin publishes a custom WebSocket event to the target user configured in the app registration.
+7. The external app receives the event over its normal Mattermost WebSocket connection.
+8. The external app handles the event asynchronously and may update posts through Mattermost REST.
+
+Level 2 is reserved for a subsequent protocol version. Additive Level 2 behavior can include:
+
+- configured local routes beyond `/actions`
+- an `envelope_id`, deadline, route, headers, body hash, and response policy per request
+- a pending request record in the plugin
+- a WebSocket-delivered request to the external app
+- a signed app response sent back to the plugin before the deadline
+- a returned status, body, and headers to the original Mattermost caller
+
+Level 1 clients must set `expects_response` to `false`.
+
+### 1.4 Plugin identity
+
+Default plugin id:
+
+```text
+com.yountlabs.socket-mode
+```
+
+The id must not contain a Fabro-specific name.
 
 ---
 
@@ -43,7 +94,6 @@ examples/
     main.go         Go sample client
 
 docs/
-  spec.md                         bootstrap protocol spec
   superpowers/specs/              this file and future specs
 ```
 
@@ -122,7 +172,7 @@ Validation sequence:
 5. SHA-256 of `Payload` matches `PayloadSHA256`
 6. HMAC-SHA256 of canonical string matches `Sig`
 
-**Canonical signing string** (newline-separated, as per `docs/spec.md`):
+**Canonical signing string** (newline-separated):
 ```
 action
 1
@@ -382,6 +432,8 @@ The Go sample client serves as a local smoke test. It requires a live Mattermost
 
 **No Marketplace submission** for initial release.
 
+Release artifacts should be reproducible and checksummed.
+
 ---
 
 ## 10. Go Sample Client (`examples/client/main.go`)
@@ -409,3 +461,28 @@ Level 2 (HTTP Socket Mode) is reserved. The Level 1 design accommodates it witho
 - `ForwardAction` and all Level 1 code are untouched
 
 Level 2 is purely additive.
+
+---
+
+## 12. Security Requirements
+
+- Secrets and signatures must never be logged.
+- Raw request bodies must not be logged.
+- Signature checks must be constant-time.
+- Expired envelopes must be rejected.
+- Replayed envelopes must be rejected.
+- App registrations must be disabled by default until configured by an admin.
+- Route allowlists are required.
+- Team/channel allowlists are recommended for production deployments.
+
+---
+
+## 13. Acceptance Criteria
+
+- A self-hosted Mattermost admin can install the plugin from a release bundle.
+- An admin can register an app id, target user id, secret, and allowed routes.
+- A test interactive button can publish a valid WebSocket event to the target user.
+- Invalid signatures, expired envelopes, replayed envelopes, unknown app ids, disabled app ids, and disallowed routes are rejected.
+- The plugin has unit tests for canonical signing, replay protection, route validation, and WebSocket publish payloads.
+- A sample client can receive a Level 1 envelope over Mattermost WebSocket.
+- The protocol leaves Level 2 as an additive extension, not a rewrite.

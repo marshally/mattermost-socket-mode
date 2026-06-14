@@ -29,4 +29,4 @@ Level 1 Action Socket Mode:
 4. The external app handles the action asynchronously and may update Mattermost through the REST
    API.
 
-See [docs/spec.md](docs/spec.md) for the full specification.
+See [docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md](docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md) for the full specification.
