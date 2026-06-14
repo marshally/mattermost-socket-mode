@@ -121,7 +121,7 @@ The registered application record. Created only via `NewApp(...)`, which validat
 | `allowedRoutes` | `[]string` | at least one required; exposed through `AllowedRoutes()` copy |
 | `allowedTeamIDs` | `[]string` | optional allowlist; exposed through `AllowedTeamIDs()` copy |
 | `allowedChannelIDs` | `[]string` | optional allowlist; exposed through `AllowedChannelIDs()` copy |
-| `skewSeconds` | `int` | default 30; exposed through `SkewSeconds()` |
+| `skewSeconds` | `int` | default 300; exposed through `SkewSeconds()` |
 | `replayWindowSeconds` | `int` | default 300; exposed through `ReplayWindowSeconds()` |
 
 Mutation methods validate before changing state:
