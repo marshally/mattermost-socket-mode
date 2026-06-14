@@ -3,6 +3,7 @@ package http
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"time"
 
@@ -31,7 +32,7 @@ func handleForwardAction(application app.Application) http.Handler {
 		defer func() { recordOutcome("action_ingress", started, status, fields) }()
 
 		var req actionIngressRequest
-		if err := decodeJSONBody(w, r, &req); err != nil {
+		if err := decodeActionJSONBody(w, r, &req); err != nil {
 			status = http.StatusBadRequest
 			fields["error_class"] = "invalid_json"
 			writeError(w, status, "invalid_json", "invalid JSON request body")
@@ -74,6 +75,21 @@ func handleForwardAction(application app.Application) http.Handler {
 
 		w.WriteHeader(status)
 	})
+}
+
+func decodeActionJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("request body must contain only one JSON value")
+		}
+		return err
+	}
+	return nil
 }
 
 func statusForActionError(err error) int {

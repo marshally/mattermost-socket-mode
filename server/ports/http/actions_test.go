@@ -116,6 +116,29 @@ func buildActionBody(appID string, secret []byte, route string) []byte {
 	return body
 }
 
+func buildActionBodyWithMattermostFields(appID string, secret []byte, route string) []byte {
+	body := buildActionBody(appID, secret, route)
+	var callback map[string]any
+	if err := json.Unmarshal(body, &callback); err != nil {
+		panic(err)
+	}
+	callback["channel_name"] = "town-square"
+	callback["team_domain"] = "example"
+	callback["trigger_id"] = "trigger-001"
+	callback["type"] = "interactive_message"
+	callback["data_source"] = "users"
+	callback["selected_option"] = map[string]any{
+		"text":  "Approve",
+		"value": "approve",
+	}
+
+	body, err := json.Marshal(callback)
+	if err != nil {
+		panic(err)
+	}
+	return body
+}
+
 func TestForwardAction_HTTPHappyPath(t *testing.T) {
 	secret := []byte("secret-value")
 	application, replay, publisher := newActionTestApplication(t, "app-1", secret, "r")
@@ -141,6 +164,24 @@ func TestForwardAction_HTTPHappyPath(t *testing.T) {
 	}
 	if event.Mattermost.TeamID != "team-1" || event.Mattermost.ChannelID != "channel-1" || event.Mattermost.PostID != "post-1" {
 		t.Fatalf("Mattermost metadata = %#v, want team/channel/post IDs", event.Mattermost)
+	}
+}
+
+func TestForwardAction_AllowsMattermostOwnedFields(t *testing.T) {
+	secret := []byte("secret-value")
+	application, replay, publisher := newActionTestApplication(t, "app-1", secret, "r")
+	handler := NewRouter(application, newTestAPI(t))
+
+	rec := performRequest(handler, http.MethodPost, "/actions", "", string(buildActionBodyWithMattermostFields("app-1", secret, "r")))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if !replay.seen["app-1|env-001"] {
+		t.Fatalf("replay cache was not marked")
+	}
+	if len(publisher.published) != 1 {
+		t.Fatalf("published events = %d, want 1", len(publisher.published))
 	}
 }
 
