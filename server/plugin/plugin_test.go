@@ -164,13 +164,8 @@ func TestRepeatedOnActivateReplacesReplayCache(t *testing.T) {
 		t.Fatal("replayCache was not replaced")
 	}
 
-	stopped := make(chan struct{})
-	go func() {
-		firstCache.Stop()
-		close(stopped)
-	}()
 	select {
-	case <-stopped:
+	case <-firstCache.Stopped():
 	case <-time.After(250 * time.Millisecond):
 		t.Fatal("first replayCache was not stopped before replacement")
 	}

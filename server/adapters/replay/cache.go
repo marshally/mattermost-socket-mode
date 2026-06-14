@@ -70,6 +70,10 @@ func (c *Cache) Stop() {
 	<-c.done
 }
 
+func (c *Cache) Stopped() <-chan struct{} {
+	return c.done
+}
+
 func (c *Cache) sweepLoop(interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
