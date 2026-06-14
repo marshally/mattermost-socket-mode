@@ -14,12 +14,7 @@ func NewRouter(application app.Application, api plugin.API) http.Handler {
 
 	mux.Handle("/api/v1/apps", requireSysAdmin(api, http.HandlerFunc(admin.apps)))
 	mux.Handle("/api/v1/apps/", requireSysAdmin(api, http.HandlerFunc(admin.appByID)))
-	mux.HandleFunc("/actions", func(w http.ResponseWriter, r *http.Request) {
-		if !methodOnly(w, r, http.MethodPost) {
-			return
-		}
-		writeError(w, http.StatusNotImplemented, "not_implemented", "actions are not implemented yet")
-	})
+	mux.Handle("/actions", handleForwardAction(application))
 
 	return mux
 }

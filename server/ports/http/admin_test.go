@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -19,7 +20,8 @@ import (
 )
 
 type memoryRepo struct {
-	apps map[string]*domain.App
+	apps    map[string]*domain.App
+	saveErr error
 }
 
 func newMemoryRepo() *memoryRepo {
@@ -43,6 +45,9 @@ func (r *memoryRepo) Get(_ context.Context, appID string) (*domain.App, error) {
 }
 
 func (r *memoryRepo) Save(_ context.Context, a *domain.App) error {
+	if r.saveErr != nil {
+		return r.saveErr
+	}
 	r.apps[a.AppID()] = cloneTestApp(a)
 	return nil
 }
@@ -206,6 +211,54 @@ func TestRegisterApp_MissingTargetUser(t *testing.T) {
 	}
 }
 
+func TestRegisterApp_RejectsUnknownJSONFields(t *testing.T) {
+	repo := newMemoryRepo()
+	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+	body := `{
+		"app_id": "app-1",
+		"target_user_id": "target-user",
+		"secret": ` + quote(base64.StdEncoding.EncodeToString([]byte("secret-value"))) + `,
+		"allowed_routes": ["deploy"],
+		"unexpected_field": true
+	}`
+
+	rec := performRequest(handler, http.MethodPost, "/api/v1/apps", "admin-user", body)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+}
+
+func TestRegisterApp_RejectsTrailingJSON(t *testing.T) {
+	repo := newMemoryRepo()
+	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+	body := registerPayload("app-1", "target-user", "secret-value") + ` {"extra":true}`
+
+	rec := performRequest(handler, http.MethodPost, "/api/v1/apps", "admin-user", body)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+}
+
+func TestRegisterApp_InternalErrorDoesNotExposeDetails(t *testing.T) {
+	repo := newMemoryRepo()
+	repo.saveErr = errors.New("database password leaked in stack trace")
+	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+
+	rec := performRequest(handler, http.MethodPost, "/api/v1/apps", "admin-user", registerPayload("app-1", "target-user", "secret-value"))
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+	if strings.Contains(rec.Body.String(), "database password leaked") {
+		t.Fatalf("500 response exposed internal error detail: %s", rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "internal server error") {
+		t.Fatalf("500 response %s does not contain stable internal error message", rec.Body.String())
+	}
+}
+
 func TestGetApp_SecretOmitted(t *testing.T) {
 	repo := newMemoryRepo()
 	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
@@ -307,6 +360,62 @@ func TestUpdateApp_TeamAndChannelOmittedPreserveAndExplicitEmptyClears(t *testin
 	}
 }
 
+func TestUpdateApp_RejectsUnknownJSONFields(t *testing.T) {
+	repo := newMemoryRepo()
+	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+	performRequest(handler, http.MethodPost, "/api/v1/apps", "admin-user", registerPayload("app-1", "target-user", "secret-value"))
+
+	rec := performRequest(handler, http.MethodPut, "/api/v1/apps/app-1", "admin-user", `{"enabled":true,"unexpected_field":true}`)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+}
+
+func TestUpdateApp_RejectsTrailingJSON(t *testing.T) {
+	repo := newMemoryRepo()
+	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+	performRequest(handler, http.MethodPost, "/api/v1/apps", "admin-user", registerPayload("app-1", "target-user", "secret-value"))
+
+	rec := performRequest(handler, http.MethodPut, "/api/v1/apps/app-1", "admin-user", `{"enabled":true} {"extra":true}`)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+}
+
+func TestUpdateApp_InvalidSecretBase64ReturnsBadRequest(t *testing.T) {
+	repo := newMemoryRepo()
+	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+	performRequest(handler, http.MethodPost, "/api/v1/apps", "admin-user", registerPayload("app-1", "target-user", "secret-value"))
+
+	rec := performRequest(handler, http.MethodPut, "/api/v1/apps/app-1", "admin-user", `{"secret":"not base64"}`)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
+	}
+}
+
+func TestUpdateApp_SecretRotatesWhenProvided(t *testing.T) {
+	repo := newMemoryRepo()
+	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+	performRequest(handler, http.MethodPost, "/api/v1/apps", "admin-user", registerPayload("app-1", "target-user", "old-secret"))
+	newSecret := []byte("new-secret")
+
+	rec := performRequest(handler, http.MethodPut, "/api/v1/apps/app-1", "admin-user", `{"secret":`+quote(base64.StdEncoding.EncodeToString(newSecret))+`}`)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	got, err := repo.Get(context.Background(), "app-1")
+	if err != nil {
+		t.Fatalf("get app: %v", err)
+	}
+	if string(got.Data().Secret) != string(newSecret) {
+		t.Fatalf("secret was not rotated")
+	}
+}
+
 func TestDeleteApp_Success(t *testing.T) {
 	repo := newMemoryRepo()
 	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
@@ -362,6 +471,17 @@ func TestWriteJSONSetsContentType(t *testing.T) {
 func TestActionsPlaceholderDoesNotBreakBuild(t *testing.T) {
 	repo := newMemoryRepo()
 	handler := NewRouter(newTestApplication(repo), newTestAPI(t))
+
+	rec := performRequest(handler, http.MethodPost, "/actions", "", `{}`)
+
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusNotImplemented, rec.Body.String())
+	}
+}
+
+func TestHandleForwardActionPlaceholderIsReplaceable(t *testing.T) {
+	repo := newMemoryRepo()
+	handler := handleForwardAction(newTestApplication(repo))
 
 	rec := performRequest(handler, http.MethodPost, "/actions", "", `{}`)
 

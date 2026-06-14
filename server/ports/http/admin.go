@@ -4,6 +4,8 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -83,7 +85,7 @@ func (h *adminHandlers) registerApp(w http.ResponseWriter, r *http.Request) {
 	defer func() { recordOutcome("admin_register_app", started, status, fields) }()
 
 	var req registerAppRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		status = http.StatusBadRequest
 		fields["error_class"] = "invalid_json"
 		writeError(w, status, "invalid_json", "invalid JSON request body")
@@ -118,7 +120,7 @@ func (h *adminHandlers) registerApp(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status = statusForError(err)
 		fields["error_class"] = errorClass(err)
-		writeError(w, status, fields["error_class"].(string), err.Error())
+		writeAppError(w, status, fields["error_class"].(string), err)
 		return
 	}
 
@@ -135,7 +137,7 @@ func (h *adminHandlers) listApps(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		status = statusForError(err)
 		fields["error_class"] = errorClass(err)
-		writeError(w, status, fields["error_class"].(string), err.Error())
+		writeAppError(w, status, fields["error_class"].(string), err)
 		return
 	}
 	writeJSON(w, status, apps)
@@ -151,7 +153,7 @@ func (h *adminHandlers) getApp(w http.ResponseWriter, r *http.Request, appID str
 	if err != nil {
 		status = statusForError(err)
 		fields["error_class"] = errorClass(err)
-		writeError(w, status, fields["error_class"].(string), err.Error())
+		writeAppError(w, status, fields["error_class"].(string), err)
 		return
 	}
 	writeJSON(w, status, view)
@@ -164,7 +166,7 @@ func (h *adminHandlers) updateApp(w http.ResponseWriter, r *http.Request, appID 
 	defer func() { recordOutcome("admin_update_app", started, status, fields) }()
 
 	var req updateAppRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeJSONBody(w, r, &req); err != nil {
 		status = http.StatusBadRequest
 		fields["error_class"] = "invalid_json"
 		writeError(w, status, "invalid_json", "invalid JSON request body")
@@ -208,7 +210,7 @@ func (h *adminHandlers) updateApp(w http.ResponseWriter, r *http.Request, appID 
 	if err != nil {
 		status = statusForError(err)
 		fields["error_class"] = errorClass(err)
-		writeError(w, status, fields["error_class"].(string), err.Error())
+		writeAppError(w, status, fields["error_class"].(string), err)
 		return
 	}
 
@@ -216,7 +218,7 @@ func (h *adminHandlers) updateApp(w http.ResponseWriter, r *http.Request, appID 
 	if err != nil {
 		status = statusForError(err)
 		fields["error_class"] = errorClass(err)
-		writeError(w, status, fields["error_class"].(string), err.Error())
+		writeAppError(w, status, fields["error_class"].(string), err)
 		return
 	}
 	writeJSON(w, status, view)
@@ -231,7 +233,7 @@ func (h *adminHandlers) deleteApp(w http.ResponseWriter, r *http.Request, appID 
 	if err := h.application.Commands.DeleteApp.Handle(r.Context(), appID); err != nil {
 		status = statusForError(err)
 		fields["error_class"] = errorClass(err)
-		writeError(w, status, fields["error_class"].(string), err.Error())
+		writeAppError(w, status, fields["error_class"].(string), err)
 		return
 	}
 	w.WriteHeader(status)
@@ -244,6 +246,22 @@ func decodeOptionalSecret(encoded string) ([]byte, error) {
 	return base64.StdEncoding.DecodeString(encoded)
 }
 
+func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any) error {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(dst); err != nil {
+		return err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return errors.New("request body must contain only one JSON value")
+		}
+		return fmt.Errorf("request body must contain only one JSON value: %w", err)
+	}
+	return nil
+}
+
 func writeJSON(w http.ResponseWriter, status int, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
@@ -252,6 +270,14 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, errorResponse{Error: code, Message: message})
+}
+
+func writeAppError(w http.ResponseWriter, status int, code string, err error) {
+	if status == http.StatusInternalServerError {
+		writeError(w, status, code, "internal server error")
+		return
+	}
+	writeError(w, status, code, err.Error())
 }
 
 func statusForError(err error) int {
