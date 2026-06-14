@@ -17,6 +17,7 @@ type Cache struct {
 	mu      sync.Mutex
 	entries map[replayKey]time.Time
 	stop    chan struct{}
+	done    chan struct{}
 	once    sync.Once
 }
 
@@ -25,9 +26,13 @@ func NewReplayCache() *Cache {
 }
 
 func NewReplayCacheWithSweep(interval time.Duration) *Cache {
+	if interval <= 0 {
+		interval = defaultSweepInterval
+	}
 	cache := &Cache{
 		entries: make(map[replayKey]time.Time),
 		stop:    make(chan struct{}),
+		done:    make(chan struct{}),
 	}
 	go cache.sweepLoop(interval)
 	return cache
@@ -62,11 +67,13 @@ func (c *Cache) Stop() {
 	c.once.Do(func() {
 		close(c.stop)
 	})
+	<-c.done
 }
 
 func (c *Cache) sweepLoop(interval time.Duration) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
+	defer close(c.done)
 
 	for {
 		select {
