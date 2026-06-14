@@ -201,6 +201,25 @@ func TestForwardAction_InvalidSignatureDoesNotMarkReplayOrPublish(t *testing.T) 
 	assert.Empty(t, publisher.published)
 }
 
+func TestForwardAction_UsesCommandClockWithoutFallback(t *testing.T) {
+	ctx := context.Background()
+	now := time.Now().UTC().Truncate(time.Second)
+	secret := []byte("secret")
+	repo := newMockRepo()
+	require.NoError(t, repo.Save(ctx, mustForwardActionApp(secret)))
+	replay := newMockReplay()
+	publisher := &mockPublisher{}
+	handler := app.NewForwardActionHandler(repo, replay, publisher)
+	cmd := buildForwardCmd("app1", secret, "route1", now)
+	cmd.Now = time.Time{}
+
+	err := handler.Handle(ctx, cmd)
+
+	assert.ErrorIs(t, err, domain.ErrExpired)
+	assert.Empty(t, replay.seen)
+	assert.Empty(t, publisher.published)
+}
+
 func TestForwardAction_ReplaySeenErrorPropagates(t *testing.T) {
 	ctx := context.Background()
 	now := time.Date(2026, 6, 14, 12, 0, 0, 0, time.UTC)

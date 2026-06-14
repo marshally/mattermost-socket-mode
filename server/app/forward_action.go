@@ -43,11 +43,7 @@ func (h *forwardActionHandler) Handle(ctx context.Context, cmd ForwardActionComm
 		return domain.ErrAppDisabled
 	}
 
-	now := cmd.Now
-	if now.IsZero() {
-		now = time.Now()
-	}
-	if err := domain.ValidateEnvelope(env, registered, now); err != nil {
+	if err := domain.ValidateEnvelope(env, registered, cmd.Now); err != nil {
 		return err
 	}
 	if !allowlistContainsIfSet(req.TeamID, registered.AllowedTeamIDs()) {
