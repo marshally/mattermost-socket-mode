@@ -2,6 +2,7 @@ package app_test
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -21,7 +22,7 @@ func TestListApps_OmitsSecret(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, views, 2)
 	for _, v := range views {
-		assertNoSecretFields(t, v)
+		assertAppViewJSONShape(t, v)
 	}
 }
 
@@ -45,4 +46,17 @@ func TestListApps_ReturnsAllViews(t *testing.T) {
 	assert.Equal(t, []string{"r1"}, byID["a1"].AllowedRoutes)
 	assert.Equal(t, "Display a2", byID["a2"].DisplayName)
 	assert.Equal(t, []string{"r2"}, byID["a2"].AllowedRoutes)
+	for _, view := range views {
+		assertAppViewJSONShape(t, view)
+	}
+}
+
+func TestListApps_ReturnsRepositoryError(t *testing.T) {
+	repo := newMockRepo()
+	repo.listErr = errors.New("repository unavailable")
+	h := app.NewListAppsHandler(repo)
+
+	_, err := h.Handle(context.Background())
+
+	assert.ErrorIs(t, err, repo.listErr)
 }

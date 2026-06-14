@@ -14,6 +14,7 @@ type mockRepo struct {
 	saveErr error
 	getErr  error
 	delErr  error
+	listErr error
 }
 
 func newMockRepo() *mockRepo {
@@ -59,6 +60,9 @@ func (m *mockRepo) Delete(_ context.Context, appID string) error {
 }
 
 func (m *mockRepo) List(_ context.Context) ([]*domain.App, error) {
+	if m.listErr != nil {
+		return nil, m.listErr
+	}
 	out := make([]*domain.App, 0, len(m.apps))
 	for _, a := range m.apps {
 		out = append(out, cloneApp(a))

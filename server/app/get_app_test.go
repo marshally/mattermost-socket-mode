@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -29,7 +30,7 @@ func TestGetApp_ReturnsView(t *testing.T) {
 	assert.Equal(t, []string{"channel1", "channel2"}, view.AllowedChannelIDs)
 	assert.Equal(t, 120, view.SkewSeconds)
 	assert.Equal(t, 240, view.ReplayWindowSeconds)
-	assertNoSecretFields(t, view)
+	assertAppViewJSONShape(t, view)
 }
 
 func TestGetApp_NotFound(t *testing.T) {
@@ -40,16 +41,33 @@ func TestGetApp_NotFound(t *testing.T) {
 	assert.ErrorIs(t, err, domain.ErrNotFound)
 }
 
-func assertNoSecretFields(t *testing.T, v interface{}) {
+func TestGetApp_ReturnsRepositoryError(t *testing.T) {
+	repo := newMockRepo()
+	repo.getErr = errors.New("repository unavailable")
+	h := app.NewGetAppHandler(repo)
+
+	_, err := h.Handle(context.Background(), "app1")
+
+	assert.ErrorIs(t, err, repo.getErr)
+}
+
+func assertAppViewJSONShape(t *testing.T, v interface{}) {
 	t.Helper()
 	data, err := json.Marshal(v)
 	require.NoError(t, err)
 	var fields map[string]interface{}
 	require.NoError(t, json.Unmarshal(data, &fields))
-	assert.NotContains(t, fields, "secret")
-	assert.NotContains(t, fields, "Secret")
-	assert.NotContains(t, fields, "sig")
-	assert.NotContains(t, fields, "signature")
+	assert.Equal(t, map[string]interface{}{
+		"app_id":                fields["app_id"],
+		"display_name":          fields["display_name"],
+		"enabled":               fields["enabled"],
+		"target_user_id":        fields["target_user_id"],
+		"allowed_routes":        fields["allowed_routes"],
+		"allowed_team_ids":      fields["allowed_team_ids"],
+		"allowed_channel_ids":   fields["allowed_channel_ids"],
+		"skew_seconds":          fields["skew_seconds"],
+		"replay_window_seconds": fields["replay_window_seconds"],
+	}, fields)
 }
 
 func mustDetailedApp(appID string, secret []byte, routes []string) *domain.App {
