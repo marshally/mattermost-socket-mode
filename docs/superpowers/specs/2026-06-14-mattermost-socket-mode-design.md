@@ -139,12 +139,33 @@ type AppRepository interface {
 
 ### 3.3 `domain.Envelope`
 
-Parsed from the action request body. Carries all fields from the wire protocol:
+Parsed from the Mattermost action request's `integration.context` object. Carries all fields from the wire protocol:
+
+```json
+{
+  "protocol": "mattermost.socket_mode",
+  "version": 1,
+  "app_id": "fabro",
+  "route": "chat.answer",
+  "envelope_id": "01J00000000000000000000000",
+  "target_user_id": "mattermost_bot_user_id",
+  "issued_at": 1781370000,
+  "expires_at": 1781370300,
+  "expects_response": false,
+  "payload": {
+    "run_id": "run_123",
+    "qid": "approve",
+    "kind": "yes"
+  },
+  "payload_sha256": "hex-encoded-sha256-of-canonical-payload",
+  "sig": "hex-encoded-hmac-sha256"
+}
+```
 
 | Field | Type |
 |---|---|
 | `Protocol` | `string` |
-| `Version` | `string` |
+| `Version` | `int` |
 | `AppID` | `string` |
 | `Route` | `string` |
 | `EnvelopeID` | `string` |
@@ -156,6 +177,20 @@ Parsed from the action request body. Carries all fields from the wire protocol:
 | `PayloadSHA256` | `string` |
 | `Sig` | `string` |
 
+Field rules:
+
+- `Protocol` must equal `mattermost.socket_mode`.
+- `Version` must equal `1`.
+- `AppID` selects the plugin app registration.
+- `Route` must be listed in the app's `AllowedRoutes`.
+- `EnvelopeID` must be unique within the replay window for the selected app.
+- `TargetUserID` must match the app registration.
+- `IssuedAt` and `ExpiresAt` are Unix seconds on the wire and `time.Time` after parsing.
+- `ExpectsResponse` must be `false` in Level 1.
+- `Payload` is app-defined JSON.
+- `PayloadSHA256` is the SHA-256 of the canonical JSON payload.
+- `Sig` signs the canonical signing string defined below.
+
 ### 3.4 `ValidateEnvelope`
 
 Pure function — no I/O, fully unit-testable.
@@ -165,25 +200,31 @@ func ValidateEnvelope(env *Envelope, app *App, now time.Time) error
 ```
 
 Validation sequence:
-1. `Protocol == "action"` and `Version == "1"`
+1. `Protocol == "mattermost.socket_mode"` and `Version == 1`
 2. `env.Route` is in `app.AllowedRoutes`
 3. `env.TargetUserID == app.TargetUserID`
-4. `now` is within `[IssuedAt - SkewSeconds, ExpiresAt]`
-5. SHA-256 of `Payload` matches `PayloadSHA256`
-6. HMAC-SHA256 of canonical string matches `Sig`
+4. `env.ExpectsResponse == false`
+5. Level 2 reserved fields are omitted or null
+6. `now` is within `[IssuedAt - SkewSeconds, ExpiresAt]`
+7. SHA-256 of `Payload` matches `PayloadSHA256`
+8. HMAC-SHA256 of canonical string matches `Sig`
 
 **Canonical signing string** (newline-separated):
+```text
+mattermost.socket_mode.v1
+app_id:<app_id>
+route:<route>
+envelope_id:<envelope_id>
+target_user_id:<target_user_id>
+issued_at:<issued_at>
+expires_at:<expires_at>
+expects_response:false
+payload_sha256:<payload_sha256>
 ```
-action
-1
-{app_id}
-{route}
-{envelope_id}
-{target_user_id}
-{issued_at_unix}
-{expires_at_unix}
-{payload_sha256}
-```
+
+The signature is `hex(hmac_sha256(app.Secret, canonical_signing_string))`. The plugin compares signatures with a constant-time comparison.
+
+Level 1 reserves these fields for Level 2: `reply_to`, `deadline_ms`, `request_method`, `request_path`, `request_headers`, `request_body_sha256`, and `response_mode`. Level 1 clients must omit these fields or set them to `null`; Level 1 plugin implementations must reject `expects_response = true`.
 
 Returns a typed domain error on any failure. Callers use error identity (`errors.Is`) to determine HTTP status.
 
@@ -442,7 +483,7 @@ A self-contained `main.go` using only stdlib and the Mattermost Go driver. Demon
 
 1. Load config from env vars: `MM_URL`, `MM_TOKEN`, `APP_SECRET`, `APP_ID`
 2. Register an app via `POST /api/v1/apps`
-3. Construct and HMAC-sign an action envelope
+3. Construct and HMAC-sign a `mattermost.socket_mode` action envelope
 4. POST the envelope to `/plugins/com.yountlabs.socket-mode/actions`
 5. Open a Mattermost WebSocket connection as the target user and receive the forwarded event
 
