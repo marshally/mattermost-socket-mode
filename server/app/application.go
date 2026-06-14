@@ -34,7 +34,7 @@ type UpdateAppHandler interface {
 	Handle(ctx context.Context, cmd UpdateAppCommand) error
 }
 type DeleteAppHandler interface {
-	Handle(ctx context.Context, cmd DeleteAppCommand) error
+	Handle(ctx context.Context, appID string) error
 }
 type ForwardActionHandler interface {
 	Handle(ctx context.Context, cmd ForwardActionCommand) error
@@ -54,8 +54,5 @@ type WebSocketPublisher interface {
 
 // Placeholder use-case contracts keep the app scaffold compiling until the
 // concrete command/query handlers define their real payloads.
-type RegisterAppCommand struct{}
-type UpdateAppCommand struct{}
-type DeleteAppCommand struct{}
 type ForwardActionCommand struct{}
 type AppView struct{}
