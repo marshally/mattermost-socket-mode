@@ -109,20 +109,31 @@ docs/
 
 ### 3.1 `domain.App`
 
-The registered application record. Created only via `NewApp(...)`, which validates required fields and returns a typed error on failure.
+The registered application record. Created only via `NewApp(...)`, which validates required fields and returns a typed error on failure. Fields are unexported; callers use getters and validated mutation methods so registration invariants cannot be bypassed after construction.
 
 | Field | Type | Notes |
 |---|---|---|
-| `AppID` | `string` | unique, non-empty |
-| `DisplayName` | `string` | human label |
-| `Enabled` | `bool` | gate for ForwardAction |
-| `TargetUserID` | `string` | Mattermost user who receives events |
-| `Secret` | `[]byte` | HMAC key — never serialized to JSON responses |
-| `AllowedRoutes` | `[]string` | at least one required |
-| `AllowedTeamIDs` | `[]string` | optional allowlist |
-| `AllowedChannelIDs` | `[]string` | optional allowlist |
-| `SkewSeconds` | `int` | default 30 |
-| `ReplayWindowSeconds` | `int` | default 300 |
+| `appID` | `string` | unique, non-empty; exposed through `AppID()` |
+| `displayName` | `string` | human label; exposed through `DisplayName()` |
+| `enabled` | `bool` | gate for ForwardAction; exposed through `Enabled()` |
+| `targetUserID` | `string` | Mattermost user who receives events; exposed through `TargetUserID()` |
+| `secret` | `[]byte` | HMAC key; exposed only to signing validation, never to JSON responses |
+| `allowedRoutes` | `[]string` | at least one required; exposed through `AllowedRoutes()` copy |
+| `allowedTeamIDs` | `[]string` | optional allowlist; exposed through `AllowedTeamIDs()` copy |
+| `allowedChannelIDs` | `[]string` | optional allowlist; exposed through `AllowedChannelIDs()` copy |
+| `skewSeconds` | `int` | default 30; exposed through `SkewSeconds()` |
+| `replayWindowSeconds` | `int` | default 300; exposed through `ReplayWindowSeconds()` |
+
+Mutation methods validate before changing state:
+
+- `Rename(displayName string) error`
+- `SetEnabled(enabled bool)`
+- `SetTargetUser(targetUserID string) error`
+- `RotateSecret(secret []byte) error`
+- `SetAllowedRoutes(routes []string) error`
+- `SetAllowedTeams(teamIDs []string) error`
+- `SetAllowedChannels(channelIDs []string) error`
+- `SetTiming(skewSeconds, replayWindowSeconds int) error`
 
 ### 3.2 `AppRepository` interface
 
@@ -182,7 +193,7 @@ Field rules:
 - `Protocol` must equal `mattermost.socket_mode`.
 - `Version` must equal `1`.
 - `AppID` selects the plugin app registration.
-- `Route` must be listed in the app's `AllowedRoutes`.
+- `Route` must be listed in the app's `AllowedRoutes()`.
 - `EnvelopeID` must be unique within the replay window for the selected app.
 - `TargetUserID` must match the app registration.
 - `IssuedAt` and `ExpiresAt` are Unix seconds on the wire and `time.Time` after parsing.
@@ -201,11 +212,11 @@ func ValidateEnvelope(env *Envelope, app *App, now time.Time) error
 
 Validation sequence:
 1. `Protocol == "mattermost.socket_mode"` and `Version == 1`
-2. `env.Route` is in `app.AllowedRoutes`
-3. `env.TargetUserID == app.TargetUserID`
+2. `env.Route` is in `app.AllowedRoutes()`
+3. `env.TargetUserID == app.TargetUserID()`
 4. `env.ExpectsResponse == false`
 5. Level 2 reserved fields are omitted or null
-6. `now` is within `[IssuedAt - SkewSeconds, ExpiresAt]`
+6. `now` is within `[IssuedAt - app.SkewSeconds(), ExpiresAt]`
 7. SHA-256 of `Payload` matches `PayloadSHA256`
 8. HMAC-SHA256 of canonical string matches `Sig`
 
@@ -222,7 +233,7 @@ expects_response:false
 payload_sha256:<payload_sha256>
 ```
 
-The signature is `hex(hmac_sha256(app.Secret, canonical_signing_string))`. The plugin compares signatures with a constant-time comparison.
+The signature is `hex(hmac_sha256(app.secret, canonical_signing_string))`. `ValidateEnvelope` can read the unexported secret because it lives in the same `domain` package as `App`. The plugin compares signatures with a constant-time comparison.
 
 Level 1 reserves these fields for Level 2: `reply_to`, `deadline_ms`, `request_method`, `request_path`, `request_headers`, `request_body_sha256`, and `response_mode`. Level 1 clients must omit these fields or set them to `null`; Level 1 plugin implementations must reject `expects_response = true`.
 
@@ -315,7 +326,7 @@ type ReplayCache interface {
 | Error | Meaning | HTTP mapping |
 |---|---|---|
 | `ErrNotFound` | app ID not registered | 403 (not 404 — avoids app ID enumeration) |
-| `ErrAppDisabled` | app.Enabled == false | 403 |
+| `ErrAppDisabled` | app.Enabled() == false | 403 |
 | `ErrRouteNotAllowed` | route not in allowlist | 403 |
 | `ErrTeamNotAllowed` | team id is not in configured allowlist | 403 |
 | `ErrChannelNotAllowed` | channel id is not in configured allowlist | 403 |
@@ -357,7 +368,7 @@ type Queries struct {
 Each handler receives a `domain.AppRepository` via constructor injection.
 
 - **`RegisterApp`** — calls `domain.NewApp(...)` for constructor validation, then `repo.Save`. Returns error only.
-- **`UpdateApp`** — loads existing app, applies mutation, saves. Returns error only. Mutable fields: `DisplayName`, `Enabled`, `TargetUserID`, `Secret` (rotation supported and write-only), `AllowedRoutes`, `AllowedTeamIDs`, `AllowedChannelIDs`, `SkewSeconds`, `ReplayWindowSeconds`. `AppID` is immutable — it is the identity key and cannot be changed after registration.
+- **`UpdateApp`** — loads existing app, calls the relevant validated mutation methods, then saves. Returns error only. Mutable inputs: `DisplayName`, `Enabled`, `TargetUserID`, `Secret` (rotation supported and write-only), `AllowedRoutes`, `AllowedTeamIDs`, `AllowedChannelIDs`, `SkewSeconds`, `ReplayWindowSeconds`. `AppID` is immutable — it is the identity key and cannot be changed after registration.
 - **`DeleteApp`** — confirms existence, then deletes. Returns error only.
 
 ### 4.3 `ForwardAction` command
@@ -366,14 +377,14 @@ Receives `domain.AppRepository`, `domain.ReplayCache`, and `app.WebSocketPublish
 
 Execution sequence:
 1. `repo.Get(request.Envelope.AppID)` — returns `ErrNotFound` if missing
-2. Check `app.Enabled` — returns `ErrAppDisabled` if false
+2. Check `app.Enabled()` — returns `ErrAppDisabled` if false
 3. `domain.ValidateEnvelope(request.Envelope, app, time.Now())` — returns domain error on failure
-4. Check `request.TeamID` against `app.AllowedTeamIDs` when configured
-5. Check `request.ChannelID` against `app.AllowedChannelIDs` when configured
+4. Check `request.TeamID` against `app.AllowedTeamIDs()` when configured
+5. Check `request.ChannelID` against `app.AllowedChannelIDs()` when configured
 6. `replay.Seen(envelopeID)` — returns `ErrReplayed` if true
 7. `replay.Mark(envelopeID, request.Envelope.ExpiresAt)` — records the ID
 8. Construct `domain.ActionEvent` with the safe envelope fields and `MattermostActionContext`
-9. `publisher.Publish(ctx, app.TargetUserID, event)` — delivers the event
+9. `publisher.Publish(ctx, app.TargetUserID(), event)` — delivers the event
 
 Steps 6 and 7 are not atomic. The replay cache is defense-in-depth within a single instance; distributed replay deduplication is out of scope.
 
