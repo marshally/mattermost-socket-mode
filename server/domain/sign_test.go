@@ -139,6 +139,23 @@ func TestValidateEnvelope_PayloadHashMismatch(t *testing.T) {
 	require.ErrorIs(t, err, domain.ErrSignatureInvalid)
 }
 
+func TestValidateEnvelope_PayloadHashUsesCanonicalJSON(t *testing.T) {
+	app := mustNewApp(t)
+	now := time.Unix(1781370000, 0)
+	payloadBeforeMattermostRemarshal := json.RawMessage(`{ "b": 2, "a": 1 }`)
+	payloadAfterMattermostRemarshal := json.RawMessage(`{"a":1,"b":2}`)
+	payloadHash, err := domain.PayloadSHA256Hex(payloadBeforeMattermostRemarshal)
+	require.NoError(t, err)
+	env := buildSignedEnvelope(t, app, now, "route")
+	env.Payload = payloadAfterMattermostRemarshal
+	env.PayloadSHA256 = payloadHash
+	env.Sig = domain.ComputeSig([]byte("secret"), env)
+
+	err = domain.ValidateEnvelope(env, app, now)
+
+	require.NoError(t, err)
+}
+
 func TestValidateEnvelope_ExpectsResponseTrue(t *testing.T) {
 	app := mustNewApp(t)
 	now := time.Unix(1781370000, 0)

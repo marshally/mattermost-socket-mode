@@ -1,9 +1,14 @@
 package domain
 
 import (
+	"bytes"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +23,36 @@ const (
 func SHA256Hex(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])
+}
+
+// PayloadSHA256Hex returns the hex-encoded SHA-256 digest of payload's
+// canonical JSON encoding.
+func PayloadSHA256Hex(payload []byte) (string, error) {
+	canonical, err := CanonicalJSON(payload)
+	if err != nil {
+		return "", err
+	}
+	return SHA256Hex(canonical), nil
+}
+
+// CanonicalJSON normalizes JSON so semantically identical Mattermost-remarshaled
+// payloads produce the same payload digest.
+func CanonicalJSON(data []byte) ([]byte, error) {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+
+	var value any
+	if err := decoder.Decode(&value); err != nil {
+		return nil, err
+	}
+	if err := decoder.Decode(&struct{}{}); !errors.Is(err, io.EOF) {
+		if err == nil {
+			return nil, fmt.Errorf("JSON payload must contain only one value")
+		}
+		return nil, err
+	}
+
+	return json.Marshal(value)
 }
 
 // ComputeSig signs env's canonical string with secret using HMAC-SHA256.
@@ -68,7 +103,8 @@ func ValidateEnvelope(env *Envelope, app *App, now time.Time) error {
 	if now.Before(env.IssuedAt.Add(-time.Duration(app.SkewSeconds())*time.Second)) || now.After(env.ExpiresAt) {
 		return ErrExpired
 	}
-	if SHA256Hex(env.Payload) != env.PayloadSHA256 {
+	payloadHash, err := PayloadSHA256Hex(env.Payload)
+	if err != nil || payloadHash != env.PayloadSHA256 {
 		return ErrSignatureInvalid
 	}
 

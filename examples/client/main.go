@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/mattermost/mattermost-server/v6/model"
+	"github.com/yountlabs/mattermost-socket-mode/server/domain"
 )
 
 const (
@@ -240,8 +241,12 @@ func buildEnvelope(cfg config, payload json.RawMessage) (*envelope, error) {
 		ExpiresAt:       now.Add(envelopeLifetime).Unix(),
 		ExpectsResponse: false,
 		Payload:         payload,
-		PayloadSHA256:   sha256Hex(payload),
 	}
+	payloadHash, err := domain.PayloadSHA256Hex(payload)
+	if err != nil {
+		return nil, fmt.Errorf("hash canonical payload: %w", err)
+	}
+	env.PayloadSHA256 = payloadHash
 	env.Sig = computeSig(cfg.AppSecret, env)
 	return env, nil
 }
@@ -342,11 +347,6 @@ func websocketBaseURL(raw string) (string, error) {
 	parsed.RawQuery = ""
 	parsed.Fragment = ""
 	return parsed.String(), nil
-}
-
-func sha256Hex(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }
 
 func randomEnvelopeID() (string, error) {

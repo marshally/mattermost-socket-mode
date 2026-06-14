@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -73,8 +74,16 @@ func newActionTestApplicationConfig(t *testing.T, cfg domain.AppConfig) (app.App
 }
 
 func buildActionBody(appID string, secret []byte, route string) []byte {
-	now := time.Now().UTC().Truncate(time.Second)
 	payload := json.RawMessage(`{"button":"approve"}`)
+	return buildActionBodyWithPayloadValue(appID, secret, route, payload, payload)
+}
+
+func buildActionBodyWithPayloadValue(appID string, secret []byte, route string, signedPayload json.RawMessage, deliveredPayload any) []byte {
+	now := time.Now().UTC().Truncate(time.Second)
+	payloadHash, err := domain.PayloadSHA256Hex(signedPayload)
+	if err != nil {
+		panic(err)
+	}
 	envelope := &domain.Envelope{
 		Protocol:      "mattermost.socket_mode",
 		Version:       1,
@@ -84,8 +93,8 @@ func buildActionBody(appID string, secret []byte, route string) []byte {
 		TargetUserID:  "target-user",
 		IssuedAt:      now,
 		ExpiresAt:     now.Add(5 * time.Minute),
-		Payload:       payload,
-		PayloadSHA256: domain.SHA256Hex(payload),
+		Payload:       signedPayload,
+		PayloadSHA256: payloadHash,
 	}
 	envelope.Sig = domain.ComputeSig(secret, envelope)
 
@@ -105,7 +114,7 @@ func buildActionBody(appID string, secret []byte, route string) []byte {
 			"issued_at":        envelope.IssuedAt.Unix(),
 			"expires_at":       envelope.ExpiresAt.Unix(),
 			"expects_response": envelope.ExpectsResponse,
-			"payload":          envelope.Payload,
+			"payload":          deliveredPayload,
 			"payload_sha256":   envelope.PayloadSHA256,
 			"sig":              envelope.Sig,
 		},
@@ -185,6 +194,31 @@ func TestForwardAction_AllowsMattermostOwnedFields(t *testing.T) {
 	}
 }
 
+func TestForwardAction_CanonicalPayloadSurvivesMattermostRemarshal(t *testing.T) {
+	secret := []byte("secret-value")
+	application, replay, publisher := newActionTestApplication(t, "app-1", secret, "r")
+	handler := NewRouter(application, newTestAPI(t))
+	body := buildActionBodyWithPayloadValue(
+		"app-1",
+		secret,
+		"r",
+		json.RawMessage(`{ "b": 2, "a": 1 }`),
+		map[string]any{"a": 1, "b": 2},
+	)
+
+	rec := performRequest(handler, http.MethodPost, "/actions", "", string(body))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+	if !replay.seen["app-1|env-001"] {
+		t.Fatalf("replay cache was not marked")
+	}
+	if len(publisher.published) != 1 {
+		t.Fatalf("published events = %d, want 1", len(publisher.published))
+	}
+}
+
 func TestForwardAction_BadSignature(t *testing.T) {
 	secret := []byte("secret-value")
 	application, _, publisher := newActionTestApplication(t, "app-1", secret, "r")
@@ -203,6 +237,16 @@ func TestForwardAction_BadSignature(t *testing.T) {
 	}
 }
 
+func TestForwardAction_UnknownAppDoesNotExposeRegistrationState(t *testing.T) {
+	secret := []byte("secret-value")
+	application, _, _ := newActionTestApplication(t, "registered-app", secret, "r")
+	handler := NewRouter(application, newTestAPI(t))
+
+	rec := performRequest(handler, http.MethodPost, "/actions", "", string(buildActionBody("missing-app", secret, "r")))
+
+	assertOpaqueActionAuthError(t, rec, "not_found")
+}
+
 func TestForwardAction_AppDisabled(t *testing.T) {
 	secret := []byte("secret-value")
 	application, _, _ := newActionTestApplicationConfig(t, domain.AppConfig{
@@ -218,12 +262,7 @@ func TestForwardAction_AppDisabled(t *testing.T) {
 
 	rec := performRequest(handler, http.MethodPost, "/actions", "", string(buildActionBody("app-1", secret, "r")))
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusForbidden, rec.Body.String())
-	}
-	if !strings.Contains(rec.Body.String(), "app_disabled") {
-		t.Fatalf("body = %s, want app_disabled", rec.Body.String())
-	}
+	assertOpaqueActionAuthError(t, rec, "app_disabled")
 }
 
 func TestForwardAction_RouteNotAllowed(t *testing.T) {
@@ -233,11 +272,21 @@ func TestForwardAction_RouteNotAllowed(t *testing.T) {
 
 	rec := performRequest(handler, http.MethodPost, "/actions", "", string(buildActionBody("app-1", secret, "r")))
 
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusForbidden, rec.Body.String())
+	assertOpaqueActionAuthError(t, rec, "route_not_allowed")
+}
+
+func assertOpaqueActionAuthError(t *testing.T, rec *httptest.ResponseRecorder, leaked string) {
+	t.Helper()
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusBadRequest, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "route_not_allowed") {
-		t.Fatalf("body = %s, want route_not_allowed", rec.Body.String())
+	body := rec.Body.String()
+	if !strings.Contains(body, "signature_invalid") {
+		t.Fatalf("body = %s, want opaque signature_invalid", body)
+	}
+	if strings.Contains(body, leaked) {
+		t.Fatalf("body = %s, must not leak %q", body, leaked)
 	}
 }
 

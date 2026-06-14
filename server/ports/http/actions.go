@@ -69,7 +69,7 @@ func handleForwardAction(application app.Application) http.Handler {
 		if err := application.Commands.ForwardAction.Handle(r.Context(), cmd); err != nil {
 			status = statusForActionError(err)
 			fields["error_class"] = actionErrorClass(err)
-			writeAppError(w, status, fields["error_class"].(string), err)
+			writeActionError(w, status, err)
 			return
 		}
 
@@ -95,18 +95,40 @@ func decodeActionJSONBody(w http.ResponseWriter, r *http.Request, dst any) error
 func statusForActionError(err error) int {
 	switch {
 	case errors.Is(err, domain.ErrSignatureInvalid),
+		errors.Is(err, domain.ErrNotFound),
+		errors.Is(err, domain.ErrAppDisabled),
+		errors.Is(err, domain.ErrRouteNotAllowed),
 		errors.Is(err, domain.ErrExpired),
 		errors.Is(err, domain.ErrReplayed):
 		return http.StatusBadRequest
-	case errors.Is(err, domain.ErrNotFound),
-		errors.Is(err, domain.ErrAppDisabled),
-		errors.Is(err, domain.ErrRouteNotAllowed),
-		errors.Is(err, domain.ErrTeamNotAllowed),
+	case errors.Is(err, domain.ErrTeamNotAllowed),
 		errors.Is(err, domain.ErrChannelNotAllowed):
 		return http.StatusForbidden
 	default:
 		return http.StatusInternalServerError
 	}
+}
+
+func writeActionError(w http.ResponseWriter, status int, err error) {
+	code, message := actionResponseError(err)
+	writeError(w, status, code, message)
+}
+
+func actionResponseError(err error) (string, string) {
+	if isOpaqueActionAuthError(err) {
+		return "signature_invalid", "invalid action envelope"
+	}
+	if statusForActionError(err) == http.StatusInternalServerError {
+		return "internal_error", "internal server error"
+	}
+	return actionErrorClass(err), err.Error()
+}
+
+func isOpaqueActionAuthError(err error) bool {
+	return errors.Is(err, domain.ErrSignatureInvalid) ||
+		errors.Is(err, domain.ErrNotFound) ||
+		errors.Is(err, domain.ErrAppDisabled) ||
+		errors.Is(err, domain.ErrRouteNotAllowed)
 }
 
 func actionErrorClass(err error) string {
