@@ -424,9 +424,11 @@ The `/actions` endpoint does not require a Mattermost session — it authenticat
 ### 5.2 `ports/websocket/` — Mattermost WebSocket publisher
 
 Implements `app.WebSocketPublisher`. Calls `p.API.PublishWebSocketEvent` with:
-- `eventType`: `"custom_com.yountlabs.socket-mode_action_forwarded"`
+- `eventType`: `"socket_mode_envelope"`
 - `data`: map carrying serialized envelope fields (excluding `Sig` and `Secret`)
 - `broadcast`: `&model.WebsocketBroadcast{UserId: userID}`
+
+Mattermost prepends `custom_<plugin_id>_` to plugin WebSocket event types. Clients therefore receive `custom_com.yountlabs.socket-mode_socket_mode_envelope`.
 
 This is the only package that imports the Mattermost plugin API for event publishing.
 
@@ -543,7 +545,7 @@ A self-contained `main.go` using only stdlib and the Mattermost Go driver. Demon
 2. Register an app via `POST /api/v1/apps`
 3. Construct and HMAC-sign a `mattermost.socket_mode` action envelope
 4. POST the envelope to `/plugins/com.yountlabs.socket-mode/actions`
-5. Open a Mattermost WebSocket connection as the target user and receive the forwarded event
+5. Open a Mattermost WebSocket connection as the target user and receive `custom_com.yountlabs.socket-mode_socket_mode_envelope`
 
 Inline comments explain each step of the signing process. This is the primary onboarding reference for app developers.
 
