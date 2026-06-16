@@ -31,6 +31,16 @@ Level 1 Action Socket Mode:
 
 See [docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md](docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md) for the full specification.
 
+## Documentation
+
+| Document | Path |
+|---|---|
+| Design spec (authoritative) | [docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md](docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md) |
+| Level 1 implementation plan | [docs/superpowers/plans/2026-06-14-level-1-implementation.md](docs/superpowers/plans/2026-06-14-level-1-implementation.md) |
+
+An earlier bootstrap draft lived at `docs/spec.md`; that content was consolidated into the
+Superpowers design spec above. Agents should not search for `docs/spec.md`.
+
 ## Self-Hosted Install Notes
 
 Initial releases are distributed as Mattermost plugin `.tar.gz` bundles attached to GitHub Releases.
