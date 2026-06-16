@@ -29,4 +29,21 @@ Level 1 Action Socket Mode:
 4. The external app handles the action asynchronously and may update Mattermost through the REST
    API.
 
-See [docs/spec.md](docs/spec.md) for the full specification.
+See [docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md](docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md) for the full specification.
+
+## Documentation
+
+| Document | Path |
+|---|---|
+| Design spec (authoritative) | [docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md](docs/superpowers/specs/2026-06-14-mattermost-socket-mode-design.md) |
+| Level 1 implementation plan | [docs/superpowers/plans/2026-06-14-level-1-implementation.md](docs/superpowers/plans/2026-06-14-level-1-implementation.md) |
+
+An earlier bootstrap draft lived at `docs/spec.md`; that content was consolidated into the
+Superpowers design spec above. Agents should not search for `docs/spec.md`.
+
+## Self-Hosted Install Notes
+
+Initial releases are distributed as Mattermost plugin `.tar.gz` bundles attached to GitHub Releases.
+Self-hosted admins must enable plugin uploads before using **System Console -> Plugin Management -> Upload Plugin** or install the bundle with `mmctl plugin add`.
+
+When `RequirePluginSignature` is enabled, Mattermost blocks custom plugin uploads. In that mode, use a signed internal distribution path or disable the signature requirement before installing this plugin.
